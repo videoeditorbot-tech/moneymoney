@@ -2,40 +2,127 @@ name: Daily Animated Episode Pipeline
 
 on:
   schedule:
-    - cron: "0 6 * * *"    # دفعة 1 (08:00 مصر)
-    - cron: "0 8 * * *"    # دفعة 2 (10:00 مصر)
-    - cron: "0 10 * * *"   # دفعة 3 (12:00 مصر)
-    - cron: "30 11 * * *"  # الدمج والرفع المجدول لنشر 14:00 مصر
+    # 14:00 Cairo time (UTC+2) -> 12:00 UTC
+    - cron: "0 12 * * *"
   workflow_dispatch:
     inputs:
       mode:
+        description: "Pipeline mode (generate | stitch | upload | full)"
+        required: true
+        default: "generate"
         type: choice
-        options: [generate, stitch_upload]
-        default: generate
+        options:
+          - generate
+          - stitch
+          - upload
+          - full
+      batch_size:
+        description: "Number of shots per batch"
+        required: false
+        default: "6"
+        type: string
+      topic:
+        description: "Optional episode topic override"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
+
     env:
+      TZ: Africa/Cairo
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL_CHAIN: "gemini-3.5-flash-lite,gemini-2.5-pro,gemini-2.5-flash,gemini-2.5-flash-lite"
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
       TG_STATE_CHAT_ID: ${{ secrets.TG_STATE_CHAT_ID }}
       TG_ASSETS_CHAT_ID: ${{ secrets.TG_ASSETS_CHAT_ID }}
       TG_BACKUP_CHAT_ID: ${{ secrets.TG_BACKUP_CHAT_ID }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
+
       - name: Install system & python deps
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install -r requirements.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          elif [ -f moneymoney/requirements.txt ]; then
+            pip install -r moneymoney/requirements.txt
+          else
+            pip install google-genai google-auth google-auth-oauthlib google-api-python-client requests pillow
+          fi
+
+      - name: Validate required secrets
+        run: |
+          python - <<'EOF'
+          import os
+          required = ["GEMINI_API_KEY", "TG_STATE_CHAT_ID"]
+          missing = [k for k in required if not os.environ.get(k, "").strip()]
+          if missing:
+              raise SystemExit(f"Missing required secrets: {', '.join(missing)}")
+          print("Core secrets validated.")
+          EOF
+
       - name: Generate batch
-        if: github.event.schedule != '30 11 * * *' && inputs.mode != 'stitch_upload'
-        run: python scripts/run_pipeline.py --mode generate --batch-size 6
+        id: generate_batch
+        env:
+          BATCH_SIZE: ${{ inputs.batch_size || '6' }}
+          EPISODE_TOPIC: ${{ inputs.topic }}
+        run: |
+          MODE="${{ inputs.mode || 'generate' }}"
+          BATCH_SIZE="${{ inputs.batch_size || '6' }}"
+
+          if [ -f "scripts/run_pipeline.py" ]; then
+            SCRIPT_DIR="scripts"
+          elif [ -f "moneymoney/scripts/run_pipeline.py" ]; then
+            SCRIPT_DIR="moneymoney/scripts"
+          else
+            echo "run_pipeline.py not found!"
+            exit 1
+          fi
+
+          if [ "$MODE" = "generate" ] || [ "$MODE" = "full" ]; then
+            if [ -n "${{ inputs.topic }}" ]; then
+              python "${SCRIPT_DIR}/run_pipeline.py" --mode generate --batch-size "$BATCH_SIZE" --topic "${{ inputs.topic }}"
+            else
+              python "${SCRIPT_DIR}/run_pipeline.py" --mode generate --batch-size "$BATCH_SIZE"
+            fi
+          else
+            echo "Skipping generate step for mode: $MODE"
+          fi
+
       - name: Stitch & schedule upload for 14:00 Cairo
-        if: github.event.schedule == '30 11 * * *' || inputs.mode == 'stitch_upload'
-        run: python scripts/run_pipeline.py --mode stitch_upload
+        if: success()
+        run: |
+          MODE="${{ inputs.mode || 'generate' }}"
+
+          if [ -f "scripts/run_pipeline.py" ]; then
+            SCRIPT_DIR="scripts"
+          elif [ -f "moneymoney/scripts/run_pipeline.py" ]; then
+            SCRIPT_DIR="moneymoney/scripts"
+          else
+            echo "run_pipeline.py not found!"
+            exit 1
+          fi
+
+          if [ "$MODE" = "stitch" ] || [ "$MODE" = "upload" ] || [ "$MODE" = "full" ]; then
+            python "${SCRIPT_DIR}/run_pipeline.py" --mode "$MODE"
+          else
+            echo "Generate-only mode finished; skipping stitch/upload."
+          fi
