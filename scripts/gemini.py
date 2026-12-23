@@ -17,10 +17,13 @@ def _client():
     return genai.Client(api_key=GEMINI_API_KEY)
 
 
+DOWN = set()  # overloaded or out of quota: skipped for the rest of this run
+
+
 def _run(models, call):
     """Try each model; a per-minute limit gets one wait, then the next model."""
     errors, quota = [], False
-    for model in models:
+    for model in [m for m in models if m not in DOWN] or models:
         for attempt in range(3):
             try:
                 return call(_client(), model)
@@ -32,13 +35,15 @@ def _run(models, call):
                     if attempt == 0:
                         time.sleep(65)
                         continue
+                    DOWN.add(model)
                     break
                 if "404" in msg:
                     break
                 if any(code in msg for code in ("500", "502", "503", "504")):
-                    if attempt < 2:  # overload is usually short: wait, then retry
-                        time.sleep(20 * (attempt + 1))
+                    if attempt == 0:  # one quick retry, then use the next model
+                        time.sleep(5)
                         continue
+                    DOWN.add(model)
                     break
                 if isinstance(exc, (ValueError, KeyError, TypeError, AttributeError)):
                     continue  # bad output: try again
