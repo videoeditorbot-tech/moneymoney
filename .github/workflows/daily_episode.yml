@@ -54,17 +54,16 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           VAULT_BOT_TOKEN: ${{ secrets.VAULT_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TG_STATE_CHAT_ID: ${{ secrets.TG_STATE_CHAT_ID }}
         run: |
           set -euo pipefail
 
-          # Determine mode: schedule defaults to full, workflow_dispatch uses chosen input
           if [ "$EVENT_NAME" = "schedule" ]; then
             MODE="full"
           else
             MODE="${INPUT_MODE:-auto}"
           fi
 
-          # Search for run_pipeline.py starting from repo root (moneymoney/)
           PIPELINE_PATH=""
           for candidate in \
             "run_pipeline.py" \
