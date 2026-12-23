@@ -58,11 +58,11 @@ def write_scene(outline: dict, summary: str, lib: dict) -> list:
                     if c.get("name") in chars][:2]
             prop = s.get("prop") if s.get("prop") in lib["props"] else None
             shots.append({"text": text, "bg": bg, "chars": cast, "prop": prop})
-        if sum(len(s["text"].split()) for s in shots) < 130:
-            raise ValueError("scene too short")
+        if not shots:
+            raise ValueError("empty scene")
         return {"shots": shots}
 
-    return ask_json(f"""اكتب مشهد من حلقة "{outline['title_ar']}" بالعامية المصرية على لسان راوي.
+    prompt = f"""اكتب مشهد من حلقة "{outline['title_ar']}" بالعامية المصرية على لسان راوي.
 المشهد: {summary}
 المطلوب من 170 لـ 190 كلمة، مقسمة لقطات، كل لقطة جملة من 10 لـ 18 كلمة، من غير إيموجي أو إرشادات إخراج.
 استخدم الأسماء دي بالظبط:
@@ -70,4 +70,19 @@ backgrounds={list(lib['backgrounds'])}
 characters(name: poses)={chars}
 props={list(lib['props'])}
 ارجع JSON: {{"shots":[{{"text": str, "bg": str, "chars": [{{"name": str, "pose": str}}], "prop": str|null}}]}}
-حد أقصى شخصيتين في اللقطة، والأولى هي اللي بتتحرك شفايفها.""", check)["shots"]
+حد أقصى شخصيتين في اللقطة، والأولى هي اللي بتتحرك شفايفها."""
+
+    def words(items):
+        return sum(len(s["text"].split()) for s in items)
+
+    # a short answer is kept and extended, not thrown away
+    shots = ask_json(prompt, check)["shots"]
+    for _ in range(3):
+        if words(shots) >= 150:
+            break
+        written = " ".join(s["text"] for s in shots)
+        shots += ask_json(f"""{prompt}
+
+الجزء ده اتكتب خلاص: {written}
+اكتب تكملة المشهد بس (حوالي {max(60, 180 - words(shots))} كلمة) من غير تكرار.""", check)["shots"]
+    return shots
