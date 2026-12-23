@@ -22,7 +22,7 @@ def library() -> dict:
         chars.setdefault(name, {})[pose or "idle"] = p
     lib = {"characters": chars,
            "backgrounds": {stem(p): p for p in files("backgrounds")},
-           "props": {stem(p): p for p in files("props")}}
+           "props": {stem(p): p for p in files("props") + files("animals")}}  # animals stand on the ground
     if not lib["characters"] or not lib["backgrounds"]:
         raise RuntimeError("Add at least 1 character and 1 background to assets/ (see assets/README.md)")
     return lib

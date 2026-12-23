@@ -10,6 +10,9 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, features
 
 W, H, FPS = 1280, 720, 12
 LANCZOS = Image.Resampling.LANCZOS
+# on-screen height of each animal in pixels (others get 260)
+ANIMAL_HEIGHT = {"camel": 430, "horse": 390, "cow": 340, "donkey": 330, "goat": 260,
+                 "sheep": 250, "duck": 180, "chicken": 180, "cat": 170, "rabbit": 160}
 
 
 @lru_cache(maxsize=80)
@@ -95,22 +98,27 @@ def draw_shot(shot, lib, levels, start, count, index):
         talking = levels[min(start + f, len(levels) - 1)] > loud and (f // 2) % 2 == 0
         for i, (name, pose) in enumerate(shot["chars"]):
             poses = lib["characters"][name]
-            path = poses.get(pose) or poses.get("idle") or next(iter(poses.values()))
+            path = poses.get(pose) or poses.get("idle") or poses.get("happy") or next(iter(poses.values()))
             if i == 0 and talking:
                 path = poses.get("talk", path)
             im = cutout(path, 500)
             home = W * (0.5 if len(shot["chars"]) == 1 else (0.72, 0.28)[i]) - im.width / 2
             slide = (1 - min(1, sec / 0.6)) ** 3 * (W * 0.6 if i == 0 else -W * 0.6)
             bob = math.sin(sec * 5 + i * 2) * 5 + (-6 if i == 0 and talking else 0)
-            frame.paste(im, (round(home + slide), round(H - im.height - 30 + bob)), im)
+            frame.paste(im, (round(home + slide), round(H - im.height - 80 + bob)), im)
         if shot.get("prop"):
             pop = min(1.0, max(0.0, (sec - 0.8) / 0.35))
             if pop:
-                base = cutout(lib["props"][shot["prop"]], 230)
+                animal = "animals" in lib["props"][shot["prop"]].replace("\\", "/").split("/")
+                height = ANIMAL_HEIGHT.get(shot["prop"], 260) if animal else 230
+                if animal and len(shot["chars"]) == 2:
+                    height = min(height, 280)  # fits between the two characters
+                base = cutout(lib["props"][shot["prop"]], height)
                 k = pop * (1 + 0.25 * math.sin(pop * math.pi))  # bounce
                 im = base.resize((max(1, round(base.width * k)), max(1, round(base.height * k))))
                 cx = W * (0.5 if len(shot["chars"]) == 2 else 0.18)
-                frame.paste(im, (round(cx - im.width / 2), round(170 - im.height / 2 + math.sin(sec * 3) * 8)), im)
+                top = H - 80 - im.height if animal else 170 - im.height / 2 + math.sin(sec * 3) * 8
+                frame.paste(im, (round(cx - im.width / 2), round(top)), im)
         if text:
             frame.paste(text, (0, H - text.height), text)
         yield frame.convert("RGB").tobytes()
