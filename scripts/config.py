@@ -24,7 +24,7 @@ def _require_int_env(name: str) -> int:
     return num
 
 
-TG_BOT_TOKEN = _env("VAULT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN")
+TG_BOT_TOKEN = _env("TG_BOT_TOKEN", "VAULT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = _env("GEMINI_API_KEY", "GOOGLE_API_KEY")
 TG_STATE_CHAT_ID = _require_int_env("TG_STATE_CHAT_ID")
 TG_ASSETS_CHAT_ID = _require_int_env("TG_ASSETS_CHAT_ID")
