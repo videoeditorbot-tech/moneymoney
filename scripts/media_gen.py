@@ -1,22 +1,31 @@
+import io
 import os
 import subprocess
 from PIL import Image
 from google import genai
-from config import GEMINI_API_KEY, TG_ASSETS_CHAT_ID, STYLE_ANCHOR
+from config import GEMINI_API_KEY, TG_ASSETS_CHAT_ID, STYLE_ANCHOR, IMAGE_MODEL
 from tg_vault import send_document, download_file_by_id
 
 client = genai.Client(api_key=GEMINI_API_KEY)
+
+def generate_image(prompt: str, out_path: str, refs: tuple = ()) -> None:
+    images = [Image.open(r) for r in refs if r]
+    res = client.models.generate_content(
+        model=IMAGE_MODEL,
+        contents=[prompt, *images],
+        config={"response_modalities": ["IMAGE"], "image_config": {"aspect_ratio": "16:9"}},
+    )
+    for part in res.parts or []:
+        if part.inline_data:
+            Image.open(io.BytesIO(part.inline_data.data)).convert("RGB").save(out_path)
+            return
+    raise RuntimeError(f"{IMAGE_MODEL} returned no image for: {prompt[:100]}")
 
 def ensure_background(bg_id: str, bg_prompt: str, state: dict) -> str:
     if bg_id in state["backgrounds"]:
         return state["backgrounds"][bg_id]
     out_path = f"/tmp/{bg_id}.png"
-    res = client.models.generate_images(
-        model="imagen-3.0-generate-002",
-        prompt=f"{STYLE_ANCHOR}. Background only, no main characters: {bg_prompt}",
-        config={"number_of_images": 1, "output_mime_type": "image/png", "aspect_ratio": "16:9"},
-    )
-    res.generated_images[0].image.save(out_path)
+    generate_image(f"{STYLE_ANCHOR}. Background only, no characters: {bg_prompt}", out_path)
     with open(out_path, "rb") as f:
         file_id = send_document(TG_ASSETS_CHAT_ID, f"{bg_id}.png", f.read(), f"BG {bg_id}")
     os.remove(out_path)
@@ -31,21 +40,21 @@ def generate_shot_clip(shot: dict, state: dict) -> tuple[str, str]:
     download_file_by_id(bg_file_id, bg_path)
 
     prev_tail_path = None
-    if shot_id > 1 and (shot_id - 1) in state["shot_tail_frames"]:
+    if shot_id > 1 and str(shot_id - 1) in state["shot_tail_frames"]:
         prev_tail_path = f"/tmp/prev_{shot_id}.png"
-        download_file_by_id(state["shot_tail_frames"][shot_id - 1], prev_tail_path)
+        download_file_by_id(state["shot_tail_frames"][str(shot_id - 1)], prev_tail_path)
 
     # توليد 4 فريمات متتابعة توحي بالحركة مع الحفاظ على الربط
     frame_paths = []
     for idx, f_prompt in enumerate(shot["motion_frames_prompts"][:4]):
         fp = f"/tmp/shot_{shot_id}_f{idx}.png"
         ref_note = "Continue directly from previous shot ending." if prev_tail_path else "Opening shot."
-        img_res = client.models.generate_images(
-            model="imagen-3.0-generate-002",
-            prompt=f"{STYLE_ANCHOR}. {ref_note} Scene: {shot['continuity_from_prev']}. Frame {idx+1}: {f_prompt}",
-            config={"number_of_images": 1, "output_mime_type": "image/png", "aspect_ratio": "16:9"},
+        generate_image(
+            f"{STYLE_ANCHOR}. Use the first image as the background. {ref_note} "
+            f"Scene: {shot['continuity_from_prev']}. Frame {idx+1}: {f_prompt}",
+            fp,
+            refs=(bg_path, prev_tail_path),
         )
-        img_res.generated_images[0].image.save(fp)
         frame_paths.append(fp)
 
     # دمج الفريمات الأربعة بحركة Ken Burns خفيفة لتكوين لقطة 5-9 ثوانٍ
@@ -54,8 +63,8 @@ def generate_shot_clip(shot: dict, state: dict) -> tuple[str, str]:
     inputs = []
     filters = []
     for i, fp in enumerate(frame_paths):
-        inputs.extend(["-loop", "1", "-t", f"{per_frame:.2f}", "-i", fp])
-        zoom = "min(zoom+0.0015,1.12)" if i % 2 == 0 else "max(zoom-0.0015,1.0)"
+        inputs.extend(["-i", fp])
+        zoom = "min(zoom+0.0015,1.12)" if i % 2 == 0 else "if(eq(on,0),1.12,max(zoom-0.0015,1.0))"
         filters.append(f"[{i}:v]scale=1280:720,zoompan=z='{zoom}':d={int(per_frame*24)}:s=1280x720:fps=24,setsar=1[v{i}]")
 
     concat_in = "".join(f"[v{i}]" for i in range(len(frame_paths)))
