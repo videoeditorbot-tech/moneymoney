@@ -8,7 +8,7 @@ def stitch_episode(storyboard: dict, state: dict, out_path: str = "/tmp/final_ep
     with open(list_file, "w", encoding="utf-8") as lf:
         for shot in storyboard["shots"]:
             sid = shot["shot_id"]
-            clip_id = state["shot_clips"][sid]
+            clip_id = state["shot_clips"][str(sid)]
             local_clip = f"/tmp/in_shot_{sid}.mp4"
             download_file_by_id(clip_id, local_clip)
             downloaded.append(local_clip)
