@@ -3,7 +3,7 @@ import os
 
 from config import PUBLISH_HOUR, TG_ASSETS_CHAT_ID, TG_BACKUP_CHAT_ID, today_cairo_str
 from gemini import QuotaExhausted, speak
-from renderer import render, volume
+from renderer import Studio, volume
 from storyboard_gen import library, make_outline, write_scene
 from tg_vault import download_file_by_id, load_state, save_state, send_document
 from yt_upload import upload_scheduled_video
@@ -50,23 +50,27 @@ def run(mode: str):
         save_state(state)
 
     if mode == "preview":  # first scene only, sent to the backup chat
-        audio = [make_scene(state, 0, lib)]
-        render([state["scenes"][0]["shots"]], audio, lib, OUT)
+        studio = Studio(lib)
+        audio = make_scene(state, 0, lib)
+        studio.add(state["scenes"][0]["shots"], audio)
+        studio.join(OUT)
         with open(OUT, "rb") as f:
             send_document(TG_BACKUP_CHAT_ID, "preview.mp4", f.read(), "تجربة: أول مشهد")
         return
 
-    i, audio = 0, []
+    i, studio = 0, Studio(lib)
     while i < len(state["scenes"]):
-        audio.append(make_scene(state, i, lib))
+        audio = make_scene(state, i, lib)
+        studio.add(state["scenes"][i]["shots"], audio)  # renders while we continue
         i += 1
         total = sum(s.get("seconds", 0) for s in state["scenes"][:i])
         if i == len(state["scenes"]) and total < MIN_SEC and i < MAX_SCENES:
             state["scenes"].append({"id": i, "summary": "مثال حياتي إضافي ومفيد عن الموضوع، ثم توديع قصير"})
     while sum(s["seconds"] for s in state["scenes"]) > MAX_SEC:
-        del state["scenes"][-2], audio[-2]  # keep the ending
+        studio.drop(-2)  # keep the ending
+        del state["scenes"][-2]
 
-    seconds = render([s["shots"] for s in state["scenes"]], audio, lib, OUT)
+    seconds = studio.join(OUT)
     print(f"Video length: {seconds / 60:.1f} minutes")
     if seconds < MIN_SEC:
         raise RuntimeError("Video is shorter than 11 minutes, not uploading")
