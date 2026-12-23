@@ -2,8 +2,10 @@
 import array
 import glob
 import math
+import os
 import subprocess
 import wave
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, features
@@ -94,7 +96,7 @@ def draw_shot(shot, lib, levels, start, count, index):
         cw, ch = W * 1.12 / zoom, H * 1.12 / zoom
         x = (bg.width - cw) * (0.5 + 0.3 * (t - 0.5) * (1 if index % 3 else -1))
         y = (bg.height - ch) / 2
-        frame = bg.resize((W, H), Image.Resampling.BILINEAR, box=(x, y, x + cw, y + ch)).convert("RGBA")
+        frame = bg.resize((W, H), Image.Resampling.BILINEAR, box=(x, y, x + cw, y + ch))
         talking = levels[min(start + f, len(levels) - 1)] > loud and (f // 2) % 2 == 0
         for i, (name, pose) in enumerate(shot["chars"]):
             poses = lib["characters"][name]
@@ -121,31 +123,51 @@ def draw_shot(shot, lib, levels, start, count, index):
                 frame.paste(im, (round(cx - im.width / 2), round(top)), im)
         if text:
             frame.paste(text, (0, H - text.height), text)
-        yield frame.convert("RGB").tobytes()
+        yield frame.tobytes()
 
 
-def render(scenes: list, audio: list, lib: dict, out_path: str) -> float:
-    with open("/tmp/audio.txt", "w") as f:
-        f.writelines(f"file '{p}'\n" for p in audio)
+def render_scene(shots: list, audio: str, lib: dict, out_path: str, index: int) -> float:
+    """Render one scene as a silent clip. Runs in its own process."""
+    levels, seconds = volume(audio)
     proc = subprocess.Popen([
         "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
-        "-r", str(FPS), "-i", "-", "-f", "concat", "-safe", "0", "-i", "/tmp/audio.txt",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", "24",
-        "-af", "loudnorm=I=-16:TP=-1.5", "-ar", "48000", "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart", out_path], stdin=subprocess.PIPE)
-    index, elapsed, written = 0, 0.0, 0
-    for shots, path in zip(scenes, audio):
-        levels, seconds = volume(path)
-        elapsed += seconds
-        total = round(elapsed * FPS) - written  # no drift between scenes
-        start = 0
-        for shot, count in zip(shots, shot_frames(shots, levels, total)):
-            for frame in draw_shot(shot, lib, levels, start, count, index):
-                proc.stdin.write(frame)
-            start += count
-            index += 1
-        written += total
+        "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "superfast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-r", "24", out_path], stdin=subprocess.PIPE)
+    start = 0
+    for shot, count in zip(shots, shot_frames(shots, levels, round(seconds * FPS))):
+        for frame in draw_shot(shot, lib, levels, start, count, index):
+            proc.stdin.write(frame)
+        start += count
+        index += 1
     proc.stdin.close()
     if proc.wait():
         raise RuntimeError("ffmpeg failed")
-    return elapsed
+    return seconds
+
+
+class Studio:
+    """Renders scenes in the background while the next voice is being generated."""
+
+    def __init__(self, lib: dict):
+        self.lib, self.pool, self.jobs = lib, ProcessPoolExecutor(os.cpu_count()), []
+
+    def add(self, shots: list, audio: str) -> None:
+        clip = f"/tmp/clip_{len(self.jobs):02d}.mp4"
+        index = len(self.jobs) * 3  # varies the camera move between scenes
+        self.jobs.append((self.pool.submit(render_scene, shots, audio, self.lib, clip, index), clip, audio))
+
+    def drop(self, i: int) -> None:
+        del self.jobs[i]
+
+    def join(self, out_path: str) -> float:
+        """Stitch the clips without re-encoding the video."""
+        seconds = sum(job.result() for job, _, _ in self.jobs)
+        for name, column in (("/tmp/video.txt", 1), ("/tmp/audio.txt", 2)):
+            with open(name, "w") as f:
+                f.writelines(f"file '{j[column]}'\n" for j in self.jobs)
+        subprocess.run([
+            "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "/tmp/video.txt",
+            "-f", "concat", "-safe", "0", "-i", "/tmp/audio.txt", "-c:v", "copy",
+            "-af", "loudnorm=I=-16:TP=-1.5", "-ar", "48000", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", out_path], check=True)
+        return seconds
