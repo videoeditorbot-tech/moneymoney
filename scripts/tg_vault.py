@@ -7,12 +7,18 @@ from config import TG_BOT_TOKEN, TG_STATE_CHAT_ID, TG_ASSETS_CHAT_ID, TG_BACKUP_
 BASE_URL = f"https://api.telegram.org/bot{TG_BOT_TOKEN}"
 
 @retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=1, min=2, max=15))
-def send_document(chat_id: int, filename: str, content: bytes, caption: str = "") -> str:
+def send_document(chat_id: int, filename: str, content: bytes, caption: str = "", pin: bool = False) -> str:
     files = {"document": (filename, io.BytesIO(content))}
-    data = {"chat_id": chat_id, "caption": caption[:1000]}
+    data = {"chat_id": chat_id, "caption": caption[:1000], "disable_content_type_detection": True}
     r = requests.post(f"{BASE_URL}/sendDocument", data=data, files=files, timeout=120)
     r.raise_for_status()
     msg = r.json()["result"]
+    if pin:
+        requests.post(
+            f"{BASE_URL}/pinChatMessage",
+            data={"chat_id": chat_id, "message_id": msg["message_id"], "disable_notification": True},
+            timeout=30,
+        ).raise_for_status()
     return msg["document"]["file_id"]
 
 @retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=1, min=2, max=15))
@@ -32,25 +38,19 @@ def save_state(state: dict) -> str:
         f"state_{state['episode_date']}.json",
         raw,
         caption=f"EP={state['episode_date']} STEP={state['step']} DONE={len(state['completed_shots'])}",
+        pin=True,
     )
 
 def load_latest_state(episode_date: str) -> dict:
-    # يقرأ آخر تحديثات الجروب عبر getUpdates أو يبدأ حالة جديدة نظيفة
-    r = requests.get(f"{BASE_URL}/getUpdates", params={"limit": 100}, timeout=30)
-    latest_state = None
-    if r.ok:
-        for upd in reversed(r.json().get("result", [])):
-            msg = upd.get("channel_post") or upd.get("message") or {}
-            if msg.get("chat", {}).get("id") == TG_STATE_CHAT_ID and "document" in msg:
-                doc = msg["document"]
-                if doc.get("file_name", "").startswith(f"state_{episode_date}"):
-                    tmp = "/tmp/latest_state.json"
-                    download_file_by_id(doc["file_id"], tmp)
-                    with open(tmp, "r", encoding="utf-8") as f:
-                        latest_state = json.load(f)
-                    break
-    if latest_state:
-        return latest_state
+    # يقرأ آخر حالة من الرسالة المثبتة في جروب الحالة
+    r = requests.get(f"{BASE_URL}/getChat", params={"chat_id": TG_STATE_CHAT_ID}, timeout=30)
+    r.raise_for_status()
+    doc = r.json()["result"].get("pinned_message", {}).get("document", {})
+    if doc.get("file_name", "").startswith(f"state_{episode_date}"):
+        tmp = "/tmp/latest_state.json"
+        download_file_by_id(doc["file_id"], tmp)
+        with open(tmp, "r", encoding="utf-8") as f:
+            return json.load(f)
     return {
         "episode_date": episode_date,
         "step": "INIT",
