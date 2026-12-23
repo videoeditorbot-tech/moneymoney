@@ -7,16 +7,14 @@ from typing import Any
 from google import genai
 from google.genai import errors
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-if not GEMINI_API_KEY:
-    raise ValueError("Missing GEMINI_API_KEY environment variable.")
+from config import GEMINI_API_KEY
+
 
 # قائمة النماذج بالترتيب (من الأقوى للأضعف) - قابلة للتخصيص عبر GEMINI_MODEL_CHAIN
 DEFAULT_MODEL_CHAIN = [
+    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite",
 ]
 
 
@@ -47,80 +45,60 @@ def _should_fallback(exc: Exception) -> bool:
     return any(k in msg for k in ("404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED", "UNAVAILABLE"))
 
 
-def _extract_json_array(text: str) -> list[dict[str, Any]]:
-    cleaned = text.strip()
-    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s*```$", "", cleaned)
+def _parse_storyboard(text: str, target_shots: int) -> dict[str, Any]:
+    match = re.search(r"\{[\s\S]*\}", text)
+    if not match:
+        raise ValueError("Model output has no JSON object.")
+    data = json.loads(match.group(0))
+    shots = data.get("shots")
+    if not isinstance(shots, list) or not shots:
+        raise ValueError("Storyboard has no shots.")
+    data["shots"] = shots[:target_shots]
+    for i, shot in enumerate(data["shots"], 1):
+        shot["shot_id"] = i
+        shot["duration_sec"] = min(9, max(5, int(shot["duration_sec"])))
+        for key in ("location_id", "background_prompt", "continuity_from_prev"):
+            shot[key] = str(shot[key])
+        shot["location_id"] = re.sub(r"\W+", "_", shot["location_id"])
+        if not shot.get("motion_frames_prompts"):
+            raise ValueError(f"Shot {i} has no motion frames.")
+    data["title_ar"] = str(data["title_ar"])
+    data["description_ar"] = str(data["description_ar"])
+    data.setdefault("tags", [])
+    return data
 
-    try:
-        data = json.loads(cleaned)
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict) and isinstance(data.get("shots"), list):
-            return data["shots"]
-    except json.JSONDecodeError:
-        pass
 
-    match = re.search(r"\[[\s\S]*\]", cleaned)
-    if match:
-        data = json.loads(match.group(0))
-        if isinstance(data, list):
-            return data
-
-    raise ValueError("Model output is not valid JSON storyboard array.")
-
-
-def generate_storyboard(
-    topic: str,
-    num_shots: int = 6,
-    duration_range: str = "5-9s",
-) -> tuple[list[dict[str, Any]], str]:
-    """
-    يولّد سيناريو لقطات كرتونية (JSON) مع تجربة النماذج بالترتيب.
-    يرجع: (shots_list, model_used)
-    """
+def generate_storyboard(topic: str, target_shots: int = 18) -> dict[str, Any]:
     client = genai.Client(api_key=GEMINI_API_KEY)
-    model_chain = _get_model_chain()
-
     prompt = f"""
 Create a cartoon YouTube episode storyboard about: "{topic}".
-Number of shots: {num_shots}.
-Each shot duration: {duration_range}.
-Return ONLY a valid JSON array of objects with keys:
-- "shot": integer (1..{num_shots})
-- "duration_sec": integer (between 5 and 9)
-- "visual_prompt": concise English 2D cartoon visual prompt maintaining character consistency
-- "narration_ar": short Egyptian Arabic narration line
+Return ONLY a JSON object with keys:
+- "title_ar", "description_ar": Egyptian Arabic strings
+- "tags": list of strings
+- "shots": list of exactly {target_shots} objects, each with:
+  - "duration_sec": integer 5 to 9
+  - "location_id": short English id, reused when the place repeats
+  - "background_prompt": English description of the place
+  - "continuity_from_prev": English scene description, describing the characters fully every time
+  - "motion_frames_prompts": list of 4 English frame descriptions
+  - "narration_ar": short Egyptian Arabic line
 """.strip()
 
     errors_log: list[str] = []
-
-    for model_name in model_chain:
+    for model_name in _get_model_chain():
         for attempt in range(2):
             try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                raw_text = (response.text or "").strip()
-                shots = _extract_json_array(raw_text)
-                return shots, model_name
+                response = client.models.generate_content(model=model_name, contents=prompt)
+                return _parse_storyboard(response.text or "", target_shots)
             except Exception as exc:
-                err_msg = f"{model_name} (attempt {attempt + 1}): {exc}"
-                errors_log.append(err_msg)
+                errors_log.append(f"{model_name} (attempt {attempt + 1}): {exc}")
+                if isinstance(exc, (ValueError, KeyError, TypeError)):
+                    continue  # bad output: retry, then next model
                 if _should_fallback(exc):
                     if attempt == 0 and "429" in str(exc):
-                        time.sleep(2)
+                        time.sleep(30)
                         continue
                     break
                 raise
 
-    raise RuntimeError("All Gemini models in fallback chain failed:\n" + "\n".join(errors_log))
-
-
-if __name__ == "__main__":
-    sample_topic = os.environ.get("EPISODE_TOPIC", "Daily money habit for students")
-    batch_size = int(os.environ.get("BATCH_SIZE", "6"))
-    shots, used_model = generate_storyboard(topic=sample_topic, num_shots=batch_size)
-    print(f"USED_MODEL={used_model}")
-    print(json.dumps(shots, ensure_ascii=False, indent=2))
+    raise RuntimeError("All Gemini models failed:\n" + "\n".join(errors_log))
