@@ -55,6 +55,7 @@ jobs:
           VAULT_BOT_TOKEN: ${{ secrets.VAULT_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TG_STATE_CHAT_ID: ${{ secrets.TG_STATE_CHAT_ID }}
+          TG_ASSETS_CHAT_ID: ${{ secrets.TG_ASSETS_CHAT_ID }}
         run: |
           set -euo pipefail
 
