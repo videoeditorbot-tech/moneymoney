@@ -70,13 +70,7 @@ jobs:
           fi
 
           PIPELINE_PATH=""
-          for candidate in \
-            "run_pipeline.py" \
-            "scripts/run_pipeline.py" \
-            "src/run_pipeline.py" \
-            "pipeline/run_pipeline.py" \
-            "app/run_pipeline.py"
-          do
+          for candidate in run_pipeline.py scripts/run_pipeline.py src/run_pipeline.py pipeline/run_pipeline.py app/run_pipeline.py; do
             if [ -f "$candidate" ]; then
               PIPELINE_PATH="$candidate"
               break
@@ -88,7 +82,7 @@ jobs:
           fi
 
           if [ -z "$PIPELINE_PATH" ]; then
-            echo "ERROR: run_pipeline.py not found in repository root or subdirectories."
+            echo "ERROR: run_pipeline.py not found"
             ls -la
             exit 1
           fi
@@ -98,31 +92,11 @@ jobs:
           PIPELINE_DIR="$(dirname "$PIPELINE_ABS")"
           export PYTHONPATH="${REPO_ROOT}:${PIPELINE_DIR}:${PYTHONPATH:-}"
 
-          # Check required env vars from scripts/config.py and report missing ones at once
-          CONFIG_FILE="${PIPELINE_DIR}/config.py"
-          if [ -f "$CONFIG_FILE" ]; then
-            MISSING_VARS=$(python - "$CONFIG_FILE" <<'PY'
-import re, sys, os
-path = sys.argv[1]
-text = open(path, encoding="utf-8", errors="ignore").read()
-names = sorted(set(re.findall(r'_require_(?:int|str)?_env\(\s*["\']([A-Z0-9_]+)["\']', text)))
-missing = [n for n in names if not os.environ.get(n, "").strip()]
-print(" ".join(missing))
-PY
-)
-            if [ -n "$MISSING_VARS" ]; then
-              echo "WARNING: Missing required env vars in config.py: $MISSING_VARS"
-              for var in $MISSING_VARS; do
-                # Fallback to TELEGRAM_CHAT_ID if set, otherwise 0 to prevent import crash
-                fallback="${TELEGRAM_CHAT_ID:-0}"
-                export "$var=$fallback"
-                echo "Set temporary fallback for $var (add real secret in GitHub Actions Secrets!)"
-              done
-            fi
-          fi
+          export TG_STATE_CHAT_ID="${TG_STATE_CHAT_ID:-${TELEGRAM_CHAT_ID:-0}}"
+          export TG_ASSETS_CHAT_ID="${TG_ASSETS_CHAT_ID:-${TELEGRAM_CHAT_ID:-0}}"
+          export TG_BACKUP_CHAT_ID="${TG_BACKUP_CHAT_ID:-${TELEGRAM_CHAT_ID:-0}}"
 
           echo "Using script: $PIPELINE_ABS"
-          echo "PYTHONPATH: $PYTHONPATH"
           echo "Running mode: $MODE"
 
           cd "$PIPELINE_DIR"
