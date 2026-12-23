@@ -1,7 +1,6 @@
 """Gemini is used for text and voice only, never for images."""
 import io
 import json
-import re
 import time
 import wave
 
@@ -22,7 +21,7 @@ def _run(models, call):
     """Try each model; a per-minute limit gets one wait, then the next model."""
     errors, quota = [], False
     for model in models:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 return call(_client(), model)
             except Exception as exc:
@@ -34,7 +33,12 @@ def _run(models, call):
                         time.sleep(65)
                         continue
                     break
-                if any(code in msg for code in ("404", "500", "502", "503", "504")):
+                if "404" in msg:
+                    break
+                if any(code in msg for code in ("500", "502", "503", "504")):
+                    if attempt < 2:  # overload is usually short: wait, then retry
+                        time.sleep(20 * (attempt + 1))
+                        continue
                     break
                 if isinstance(exc, (ValueError, KeyError, TypeError, AttributeError)):
                     continue  # bad output: try again
@@ -43,12 +47,45 @@ def _run(models, call):
     raise kind("\n".join(errors))
 
 
+def parse_json(text: str) -> dict:
+    """Accept what small models really send: several objects, a bare list, extra text."""
+    decoder, values, i = json.JSONDecoder(), [], 0
+    while i < len(text):
+        if text[i] in "{[":
+            try:
+                value, i = decoder.raw_decode(text, i)
+                values.append(value)
+                continue
+            except ValueError:
+                pass
+        i += 1
+    shots = []
+
+    def collect(v):
+        if isinstance(v, list):
+            for item in v:
+                collect(item)
+        elif isinstance(v, dict):
+            if "text" in v:
+                shots.append(v)
+            else:
+                collect(v.get("shots", []))
+
+    collect(values)
+    if shots:
+        return {"shots": shots}
+    for value in values:
+        if isinstance(value, dict):
+            return value
+    raise ValueError("no JSON in the model reply")
+
+
 def ask_json(prompt: str, check=lambda d: d) -> dict:
     def call(client, model):
         res = client.models.generate_content(
             model=model, contents=prompt, config={"response_mime_type": "application/json"}
         )
-        return check(json.loads(re.search(r"\{[\s\S]*\}", res.text or "").group(0)))
+        return check(parse_json(res.text or ""))
     return _run(TEXT_MODELS, call)
 
 
