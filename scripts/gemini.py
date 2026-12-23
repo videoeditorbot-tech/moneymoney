@@ -1,9 +1,11 @@
 """Gemini is used for text and voice only, never for images."""
+import base64
 import io
 import json
 import time
 import wave
 
+import requests
 from google import genai
 
 from config import GEMINI_API_KEY, TEXT_MODELS, TTS_MODELS, TTS_VOICE
@@ -94,21 +96,42 @@ def ask_json(prompt: str, check=lambda d: d) -> dict:
     return _run(TEXT_MODELS, call)
 
 
+def _tts_request(model: str, text: str) -> bytes:
+    """Call the REST API directly, in the documented shape (the SDK request was rejected)."""
+    voices = [
+        {"voiceConfig": {"voice": TTS_VOICE}},
+        {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": TTS_VOICE}}},
+        None,  # last resort: the model's default voice
+    ]
+    error = ""
+    for speech in voices:
+        config = {"responseModalities": ["AUDIO"]}
+        if speech:
+            config["speechConfig"] = speech
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": GEMINI_API_KEY},
+                json={"contents": [{"role": "user", "parts": [{"text": text}]}], "generationConfig": config},
+                timeout=600,
+            )
+        except requests.RequestException as exc:
+            raise RuntimeError(f"503 network problem: {type(exc).__name__}") from exc
+        if r.ok:
+            if not speech:
+                print("WARNING: voice setting rejected, used the default voice")
+            part = r.json()["candidates"][0]["content"]["parts"][0]
+            return base64.b64decode(part["inlineData"]["data"])
+        error = f"{r.status_code} {r.text[:600]}"
+        print(f"TTS request refused ({model}): {error}")
+        if r.status_code != 400:
+            break
+    raise RuntimeError(error)
+
+
 def speak(text: str, out_path: str) -> None:
     def call(client, model):
-        try:
-            voice = {"voice_config": {"voice": TTS_VOICE}}
-            res = client.models.generate_content(
-                model=model, contents=text,
-                config={"response_modalities": ["AUDIO"], "speech_config": voice},
-            )
-        except ValueError:  # older google-genai field names
-            voice = {"voice_config": {"prebuilt_voice_config": {"voice_name": TTS_VOICE}}}
-            res = client.models.generate_content(
-                model=model, contents=text,
-                config={"response_modalities": ["AUDIO"], "speech_config": voice},
-            )
-        data = res.candidates[0].content.parts[0].inline_data.data
+        data = _tts_request(model, text)
         if data[:4] == b"RIFF":
             with wave.open(io.BytesIO(data)) as w:
                 params, frames = w.getparams(), w.readframes(w.getnframes())
