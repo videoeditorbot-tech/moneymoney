@@ -1,75 +1,92 @@
 import argparse
-import json
 import os
-from config import today_cairo_str, EPISODE_TOPIC
-from tg_vault import load_latest_state, save_state, backup_final_video
-from storyboard_gen import generate_storyboard
-from media_gen import generate_shot_clip
-from ffmpeg_stitch import stitch_episode
+
+from config import PUBLISH_HOUR, TG_ASSETS_CHAT_ID, TG_BACKUP_CHAT_ID, today_cairo_str
+from gemini import QuotaExhausted, speak
+from renderer import render, volume
+from storyboard_gen import library, make_outline, write_scene
+from tg_vault import download_file_by_id, load_state, save_state, send_document
 from yt_upload import upload_scheduled_video
+
+MIN_SEC, MAX_SEC, MAX_SCENES = 11 * 60, 15 * 60, 14
+OUT = "/tmp/episode.mp4"
+
+
+def make_scene(state, i, lib):
+    """Script + voice for one scene, saved at once so a later run can resume."""
+    scene = state["scenes"][i]
+    if "shots" not in scene:
+        scene["shots"] = write_scene(state["outline"], scene["summary"], lib)
+        save_state(state)
+    path = f"/tmp/scene_{scene['id']}.wav"
+    if "audio" not in scene:
+        speak(" ".join(s["text"] for s in scene["shots"]), path)
+        with open(path, "rb") as f:
+            scene["audio"] = send_document(TG_ASSETS_CHAT_ID, os.path.basename(path), f.read())
+        scene["seconds"] = volume(path)[1]
+        save_state(state)
+    else:
+        download_file_by_id(scene["audio"], path)
+    # a drawing may have been renamed since the script was written
+    for shot in scene["shots"]:
+        if shot["bg"] not in lib["backgrounds"]:
+            shot["bg"] = next(iter(lib["backgrounds"]))
+        shot["chars"] = [c for c in shot["chars"] if c[0] in lib["characters"]]
+        if shot.get("prop") not in lib["props"]:
+            shot["prop"] = None
+    return path
+
+
+def run(mode: str):
+    lib = library()
+    state = load_state()
+    if state["step"] in ("NEW", "DONE"):
+        if state.get("published_on") == today_cairo_str() and mode != "preview":
+            print("Today's episode is already uploaded.")
+            return
+        outline = make_outline(state["history"])
+        state = {"step": "MAKING", "history": state["history"], "outline": outline,
+                 "scenes": [{"id": i, "summary": s} for i, s in enumerate(outline["scenes"])]}
+        save_state(state)
+
+    if mode == "preview":  # first scene only, sent to the backup chat
+        audio = [make_scene(state, 0, lib)]
+        render([state["scenes"][0]["shots"]], audio, lib, OUT)
+        with open(OUT, "rb") as f:
+            send_document(TG_BACKUP_CHAT_ID, "preview.mp4", f.read(), "تجربة: أول مشهد")
+        return
+
+    i, audio = 0, []
+    while i < len(state["scenes"]):
+        audio.append(make_scene(state, i, lib))
+        i += 1
+        total = sum(s.get("seconds", 0) for s in state["scenes"][:i])
+        if i == len(state["scenes"]) and total < MIN_SEC and i < MAX_SCENES:
+            state["scenes"].append({"id": i, "summary": "مثال حياتي إضافي ومفيد عن الموضوع، ثم توديع قصير"})
+    while sum(s["seconds"] for s in state["scenes"]) > MAX_SEC:
+        del state["scenes"][-2], audio[-2]  # keep the ending
+
+    seconds = render([s["shots"] for s in state["scenes"]], audio, lib, OUT)
+    print(f"Video length: {seconds / 60:.1f} minutes")
+    if seconds < MIN_SEC:
+        raise RuntimeError("Video is shorter than 11 minutes, not uploading")
+    o = state["outline"]
+    state["video_id"] = upload_scheduled_video(OUT, o["title_ar"], o["description_ar"],
+                                               o.get("tags", []), PUBLISH_HOUR)
+    state = {"step": "DONE", "history": state["history"] + [o["topic"]],
+             "published_on": today_cairo_str(), "video_id": state["video_id"]}
+    save_state(state)
+    print(f"Uploaded: https://youtu.be/{state['video_id']}")
+
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["auto", "full", "generate", "stitch_upload"], default="auto")
-    parser.add_argument("--batch-size", type=int, default=6)
-    args = parser.parse_args()
+    parser.add_argument("--mode", choices=["preview", "full"], default="preview")
+    try:
+        run(parser.parse_args().mode)
+    except QuotaExhausted as exc:
+        print(f"Free quota used up. Progress is saved; the next run continues.\n{exc}")
 
-    ep_date = today_cairo_str()
-    state = load_latest_state(ep_date)
-
-    # The storyboard lives in the state, because /tmp is wiped between runs
-    if not state.get("storyboard"):
-        state["storyboard"] = generate_storyboard(EPISODE_TOPIC, target_shots=18)
-        save_state(state)
-    storyboard = state["storyboard"]
-
-    if args.mode != "stitch_upload":
-        limit = args.batch_size if args.mode == "generate" else len(storyboard["shots"])
-        state["step"] = "GENERATING"
-        processed = 0
-        for shot in storyboard["shots"]:
-            if processed >= limit:
-                break
-            sid = shot["shot_id"]
-            if sid in state["completed_shots"]:
-                continue
-            clip_id, tail_id = generate_shot_clip(shot, state)
-            state["shot_clips"][str(sid)] = clip_id
-            state["shot_tail_frames"][str(sid)] = tail_id
-            state["completed_shots"].append(sid)
-            save_state(state)
-            processed += 1
-
-    if args.mode != "generate":
-        total = len(storyboard["shots"])
-        if len(state["completed_shots"]) < total:
-            raise RuntimeError(f"Incomplete shots: {len(state['completed_shots'])}/{total}")
-
-        if state.get("youtube_video_id"):
-            print(f"Already uploaded: {state['youtube_video_id']}")
-            return
-
-        state["step"] = "STITCHING"
-        out_video = stitch_episode(storyboard, state)
-        try:
-            state["final_video_file_id"] = backup_final_video(out_video, f"Backup {ep_date} - {storyboard['title_ar']}")
-            save_state(state)
-        except Exception as exc:  # Telegram bots cannot send files over 50 MB
-            print(f"Backup skipped: {type(exc).__name__}")
-
-        if not state.get("youtube_video_id"):
-            state["step"] = "UPLOADING"
-            vid = upload_scheduled_video(
-                out_video,
-                storyboard["title_ar"],
-                storyboard["description_ar"],
-                storyboard.get("tags", []),
-            )
-            state["youtube_video_id"] = vid
-            state["step"] = "DONE"
-            save_state(state)
-            if os.path.exists(out_video):
-                os.remove(out_video)
 
 if __name__ == "__main__":
     main()
