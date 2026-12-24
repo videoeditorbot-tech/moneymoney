@@ -6,6 +6,27 @@ from config import ASSETS_DIR, CHANNEL_THEME, EPISODE_TOPIC
 from gemini import ask_json
 
 SCENES = 10
+RULES = 5  # raise this after changing the rules, so a saved old episode is dropped
+
+FIRST_TOPIC = "ماذا لو اختفى المال وعدنا للمقايضة؟"
+# one style per episode, in order, so two episodes in a row never feel the same: (name, how to tell it)
+FORMATS = [
+    ("ماذا لو", "حدث خيالي غريب، مواقف مضحكة بتكبر، وفي الآخر حل ودرس. مثال: ماذا لو الوقت بقى هو العملة؟"),
+    ("حكاية بدرس", "قصة ليها بطل ومشكلة وغلطة ونهاية سعيدة. مثال: عمر وأول مصروف"),
+    ("رحلة في التاريخ", "الشخصيات ترجع بالزمن وتشوف البداية. مثال: حكاية أول عملة"),
+    ("صاحبين وطريقتين", "شخصيتين بيتصرفوا عكس بعض ونشوف النتيجة. مثال: المدخر والمبذر"),
+    ("إزاي بيشتغل", "شرح مبسط لحاجة من الحياة اليومية بأمثلة. مثال: رحلة رغيف العيش من القمح للبيت"),
+    ("تحدي", "بطل بيعمل تحدي لمدة أسبوع وكل يوم موقف. مثال: أسبوع من غير ما أشتري حاجة ملهاش لازمة"),
+    ("أغلاط مشهورة", "عدد من الأغلاط، كل واحدة بموقف مضحك وحلها. مثال: 7 أغلاط وإنت بتتسوق"),
+    ("لغز وتشويق", "حاجة اختفت أو موقف محير، ونكتشف السبب خطوة خطوة. مثال: مصروف البيت راح فين؟"),
+]
+
+CONTENT_RULES = """قواعد إجبارية: محتوى خفيف مناسب للعيلة. ممنوع تماماً: السياسة والحكومات وقراراتها،
+التضخم والغلا والأزمات الاقتصادية، الدولار وأسعار العملات، الضرايب والديون العامة، الأحكام الدينية والفوايد البنكية،
+العملات الرقمية، البورصة ونصايح الاستثمار، المراهنات، الحروب، وأي مقارنة بين دول أو طبقات."""
+
+BANNED = ("تضخم", "دولار", "سعر الصرف", "سياس", "الحكومة", "انتخاب", "فتوى", "بيتكوين",
+          "العملات الرقمية", "البورصة", "قمار", "مراهن", "الغلاء", "الأزمة الاقتصادية")
 
 
 def library() -> dict:
@@ -29,17 +50,29 @@ def library() -> dict:
 
 
 def make_outline(history: list) -> dict:
-    topic = EPISODE_TOPIC or f"موضوع جديد مشوق عن {CHANNEL_THEME}"
+    # the first episode is always a "what if"
+    style, how = FORMATS[len(history) % len(FORMATS)]
+    idea = f"موضوع جديد عن {CHANNEL_THEME} أو مهارات الحياة اليومية، بأسلوب '{style}': {how} (المثال للتوضيح، اختار موضوع مختلف)"
+    topic = EPISODE_TOPIC or (idea if history else FIRST_TOPIC)
 
     def check(d):
         assert_keys = (d["title_ar"], d["description_ar"], d["topic"])
         if len(d["scenes"]) < 8 or not all(assert_keys):
             raise ValueError("outline too short")
         d["scenes"] = [str(s) for s in d["scenes"][:SCENES]]
+        everything = " ".join([d["topic"], d["title_ar"], d["description_ar"], *d["scenes"]])
+        found = [word for word in BANNED if word in everything]
+        if found:
+            raise ValueError(f"sensitive topic: {found}")
+        d["format"] = style
         return d
 
     return ask_json(f"""اعمل خطة حلقة يوتيوب كرتون مدتها 13 دقيقة عن: {topic}.
 ممنوع تكرار المواضيع دي: {history[-30:]}
+{CONTENT_RULES}
+أسلوب الحلقة "{style}": {how}
+لو الأسلوب أغلاط أو تحدي أو خطوات: كل مشهد من التاني للتاسع يبقى غلطة أو يوم أو خطوة واحدة.
+احكيه كقصة ممتعة أبطالها شخصيات الكرتون، تبدأ بتشويق وتنتهي بدرس بسيط.
 ارجع JSON: {{"topic": str, "title_ar": str, "description_ar": str, "tags": [str],
 "scenes": [{SCENES} ملخصات قصيرة للمشاهد بالترتيب، الأول تشويق والأخير خاتمة]}}""", check)
 
@@ -64,6 +97,7 @@ def write_scene(outline: dict, summary: str, lib: dict) -> list:
 
     prompt = f"""اكتب مشهد من حلقة "{outline['title_ar']}" بالعامية المصرية على لسان راوي.
 المشهد: {summary}
+{CONTENT_RULES}
 المطلوب من 170 لـ 190 كلمة، مقسمة لقطات، كل لقطة جملة من 10 لـ 18 كلمة، من غير إيموجي أو إرشادات إخراج.
 استخدم الأسماء دي بالظبط:
 backgrounds={list(lib['backgrounds'])}
