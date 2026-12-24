@@ -14,7 +14,7 @@ import sfx
 from cards import pick, title_layer
 from config import CAIRO, CHANNEL_NAME, TG_ASSETS_CHAT_ID
 from gemini import QuotaExhausted, ask_json, speak
-from renderer import cutout, person_height, volume
+from renderer import clean, cutout, lip_sync, person_height, volume
 from storyboard_gen import BANNED, CONTENT_RULES, library
 from tg_vault import BASE_URL, download_file_by_id, send_document, send_video
 
@@ -84,7 +84,7 @@ def render(script: dict, lib: dict) -> None:
     per_frame = [levels[min(len(levels) - 1, int(f / FPS * len(levels) / seconds))] for f in range(total)]
     loud = sorted(per_frame)[total * 3 // 4] * 0.45
     letters = sum(len(s["text"]) for s in script["shots"])
-    hook = title_layer(script["hook"], 84, W - 40)
+    hook = title_layer(clean(script["hook"]), 84, W - 40)
     proc = subprocess.Popen([
         "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
         "-r", str(FPS), "-i", "-", "-i", MIX, "-vf", "scale=1080:1920", "-c:v", "libx264",
@@ -96,32 +96,34 @@ def render(script: dict, lib: dict) -> None:
         done += len(shot["text"])
         end = round(total * done / letters)
         bg = cover(lib["backgrounds"][shot["bg"]])
-        parts = [title_layer(t, 58, W - 60, "#ffffff") for t in chunks(shot["text"])]
+        parts = [title_layer(t, 58, W - 60, "#ffffff") for t in chunks(clean(shot["text"]))]
         count = max(1, end - start)
         for f in range(count):
             t, sec = f / count, f / FPS
-            x = (bg.width - W) * (t if n % 2 == 0 else 1 - t)  # pan across the wide drawing
-            frame = bg.crop((round(x), 0, round(x) + W, H))
-            talking = per_frame[min(start + f, total - 1)] > loud and (f // 2) % 2 == 0
+            zoom = 1 + 0.03 * t  # barely moving camera, centred
+            cw, ch = W / zoom, H / zoom
+            left, top = (bg.width - cw) / 2, (H - ch) / 2
+            frame = bg.resize((W, H), Image.Resampling.BILINEAR, box=(left, top, left + cw, top + ch))
+            talking = per_frame[min(start + f, total - 1)] > loud and (f // 3) % 2 == 0
+            two = len(shot["chars"]) == 2
             for i, (name, pose) in enumerate(shot["chars"]):
-                drawing = pick(lib, name, "talk" if i == 0 and talking else pose, pose, "idle", "happy")
-                two = len(shot["chars"]) == 2
-                im = cutout(drawing, person_height(name, 640 if two else 780))
+                drawing = lip_sync(lib["characters"][name], pose, i == 0 and talking)
+                im = cutout(drawing, person_height(name, 520))
                 cx = W * ((0.73, 0.27)[i] if two else 0.5)
-                slide = (1 - min(1.0, sec / 0.35)) ** 2 * (W if i == 0 else -W)
-                y = H - im.height - 40 + math.sin(sec * 5 + i) * 7
-                frame.paste(im, (round(cx - im.width / 2 + slide), round(y)), im)
-            if shot["prop"]:
-                pop = min(1.0, max(0.0, (sec - 0.3) / 0.3))
-                if pop:
-                    base = cutout(lib["props"][shot["prop"]], 250)
-                    k = pop * (1 + 0.25 * math.sin(pop * math.pi))
-                    im = base.resize((max(1, round(base.width * k)), max(1, round(base.height * k))))
-                    frame.paste(im, (round(W / 2 - im.width / 2), round(420 - im.height / 2)), im)
+                frame.paste(im, (round(cx - im.width / 2), H - im.height - 40), im)
             words = parts[min(len(parts) - 1, int(t * len(parts)))]
-            if n == 0 and sec < 2.5:
+            # three fixed bands, so nothing covers a face: text, then the object, then people
+            if n == 0 and sec < 2.0:
                 frame.paste(hook, ((W - hook.width) // 2, 90), hook)
-            frame.paste(words, ((W - words.width) // 2, 880), words)
+            else:
+                frame.paste(words, ((W - words.width) // 2, 150), words)
+            if shot["prop"]:
+                pop = min(1.0, max(0.0, (sec - 0.3) / 0.25))
+                if pop:
+                    base = cutout(lib["props"][shot["prop"]], 230)
+                    fit = min(1.0, 420 / base.width) * (0.7 + 0.3 * pop)
+                    im = base.resize((max(1, round(base.width * fit)), max(1, round(base.height * fit))))
+                    frame.paste(im, (round(W / 2 - im.width / 2), round(480 - im.height / 2)), im)
             proc.stdin.write(frame.tobytes())
         start = end
     proc.stdin.close()
