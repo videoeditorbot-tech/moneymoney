@@ -10,6 +10,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, features
 
+import sfx
 from looks import PLAIN, look
 
 W, H, FPS = 1280, 720, 12
@@ -17,6 +18,14 @@ LANCZOS = Image.Resampling.LANCZOS
 # on-screen height of each animal in pixels (others get 260)
 ANIMAL_HEIGHT = {"camel": 430, "horse": 390, "cow": 340, "donkey": 330, "goat": 260,
                  "sheep": 250, "duck": 180, "chicken": 180, "cat": 170, "rabbit": 160}
+
+
+# people are drawn relative to an adult, so children look like children
+CHARACTER_SCALE = {"yassin": 0.74, "salma": 0.72, "teta": 0.92, "mona": 0.95}
+
+
+def person_height(name: str, adult: int) -> int:
+    return round(adult * CHARACTER_SCALE.get(name, 1))
 
 
 @lru_cache(maxsize=80)
@@ -55,6 +64,13 @@ def graded(path: str, style: str) -> Image.Image:
         edges = Image.radial_gradient("L").resize(im.size).point(lambda v: int(min(255, v * 1.4) * mood["dim"] * 1.6))
         im = Image.composite(Image.new("RGB", im.size, "black"), im, edges)
     return im
+
+
+def font(size: int):
+    fonts = glob.glob("/usr/share/fonts/**/Noto*Arabic*Bold*.ttf", recursive=True)
+    if not fonts or not features.check("raqm"):
+        return None
+    return ImageFont.truetype(sorted(fonts)[0], size)
 
 
 def badge(text: str) -> Image.Image | None:
@@ -116,11 +132,14 @@ def shot_frames(shots: list, levels: list, total: int) -> list:
     return [b - a for a, b in zip(cuts, cuts[1:])]
 
 
-def draw_shot(shot, lib, levels, start, count, index, style="", label=None):
+def draw_shot(shot, lib, levels, start, count, index, style="", label=None, before=(), after=()):
+    """before/after: who is on screen in the neighbouring shots, so people only enter and leave once."""
     mood = look(style) if style else PLAIN
     bg = graded(lib["backgrounds"][shot["bg"]], style or "")
     tag = badge(label)
     text = caption(shot["text"])
+    move = index % 4  # 1: walk, 2: close-up, 3: swap sides
+    close = move == 2 and len(shot["chars"]) == 1 and not shot.get("prop")
     loud = sorted(levels)[len(levels) * 3 // 4] * 0.45 if levels else 0
     for f in range(count):
         t, sec = f / max(1, count - 1), f / FPS
@@ -137,11 +156,22 @@ def draw_shot(shot, lib, levels, start, count, index, style="", label=None):
             path = poses.get(pose) or poses.get("idle") or poses.get("happy") or next(iter(poses.values()))
             if i == 0 and talking:
                 path = poses.get("talk", path)
-            im = cutout(path, 500)
-            home = W * (0.5 if len(shot["chars"]) == 1 else (0.72, 0.28)[i]) - im.width / 2
-            slide = (1 - min(1, sec / 0.6)) ** 3 * (W * 0.6 if i == 0 else -W * 0.6)
-            bob = math.sin(sec * 5 + i * 2) * 5 + (-6 if i == 0 and talking else 0)
-            frame.paste(im, (round(home + slide), round(H - im.height - 80 + bob)), im)
+            im = cutout(path, 720 if close else person_height(name, 500))
+            spot = 0.5 if len(shot["chars"]) == 1 else (0.72, 0.28)[i ^ (move == 3)]
+            side = 1 if spot >= 0.5 else -1
+            shift, hop = 0.0, math.sin(sec * 5 + i * 2) * 5
+            if name not in before:  # walks in from the side
+                shift += side * (1 - min(1, sec / 0.8)) ** 2 * W * 0.6
+            elif move == 1:  # takes a few steps
+                shift += side * (1 - min(1, sec / 1.6)) * 190
+            left = (count - f) / FPS
+            if name not in after and left < 0.5:  # walks out
+                shift += side * (1 - left / 0.5) ** 2 * W * 0.6
+            if abs(shift) > 4:  # stepping: bounce and lean
+                hop = -abs(math.sin(sec * 10)) * 16
+                im = im.rotate(math.sin(sec * 10) * 3, Image.Resampling.BILINEAR, expand=True)
+            y = (120 if close else H - im.height - 80) + hop + (-6 if i == 0 and talking else 0)
+            frame.paste(im, (round(W * spot - im.width / 2 + shift), round(y)), im)
         if shot.get("prop"):
             pop = min(1.0, max(0.0, (sec - 0.8) / 0.35))
             if pop:
@@ -172,15 +202,24 @@ def render_scene(shots: list, audio: str, lib: dict, out_path: str, index: int,
         "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
         "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "superfast", "-crf", "23",
         "-pix_fmt", "yuv420p", "-r", "24", out_path], stdin=subprocess.PIPE)
-    start = 0
-    for shot, count in zip(shots, shot_frames(shots, levels, round(seconds * FPS))):
-        for frame in draw_shot(shot, lib, levels, start, count, index, style, label):
+    start, events = 0, [(0.05, "whoosh")]
+    counts = shot_frames(shots, levels, round(seconds * FPS))
+    casts = [[name for name, _ in shot["chars"]] for shot in shots]
+    for n, (shot, count) in enumerate(zip(shots, counts)):
+        before = casts[n - 1] if n else []
+        after = casts[n + 1] if n + 1 < len(shots) else casts[n]
+        for frame in draw_shot(shot, lib, levels, start, count, index, style, label, before, after):
             proc.stdin.write(frame)
+        if n and set(casts[n]) - set(before):
+            events.append((start / FPS, "whoosh"))
+        if shot.get("prop"):
+            events.append((start / FPS + 0.8, "pop"))
         start += count
         index += 1
     proc.stdin.close()
     if proc.wait():
         raise RuntimeError("ffmpeg failed")
+    sfx.mix(events, out_path + ".wav", audio)
     return seconds
 
 
@@ -198,17 +237,22 @@ class Studio:
         if label and "{n}" in label:  # intro and ending are not counted
             label = label.format(n=n) if 0 < n < self.scenes - 1 else self.style
         job = self.pool.submit(render_scene, shots, audio, self.lib, clip, index, self.style, label)
-        self.jobs.append((job, clip, audio))
+        self.jobs.append((job, clip, clip + ".wav"))
 
     def drop(self, i: int) -> None:
         del self.jobs[i]
 
-    def join(self, out_path: str) -> float:
+    def join(self, out_path: str, intro: tuple | None = None, outro: tuple | None = None) -> float:
         """Stitch the clips without re-encoding the video."""
         seconds = sum(job.result() for job, _, _ in self.jobs)
+        parts = [(None, *intro)] if intro else []
+        parts += self.jobs
+        if outro:
+            parts.append((None, *outro))
+        seconds += sum(volume(p[1])[1] for p in (intro, outro) if p)
         for name, column in (("/tmp/video.txt", 1), ("/tmp/audio.txt", 2)):
             with open(name, "w") as f:
-                f.writelines(f"file '{j[column]}'\n" for j in self.jobs)
+                f.writelines(f"file '{j[column]}'\n" for j in parts)
         subprocess.run([
             "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "/tmp/video.txt",
             "-f", "concat", "-safe", "0", "-i", "/tmp/audio.txt", "-c:v", "copy",
