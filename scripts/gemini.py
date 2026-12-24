@@ -96,15 +96,19 @@ def ask_json(prompt: str, check=lambda d: d) -> dict:
     return _run(TEXT_MODELS, call)
 
 
-def _tts_request(model: str, text: str) -> bytes:
+def _tts_request(model: str, text: str, style: str | None) -> bytes:
     """Call the REST API directly, in the documented shape (the SDK request was rejected)."""
     voices = [
         {"voiceConfig": {"voice": TTS_VOICE}},
         {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": TTS_VOICE}}},
         None,  # last resort: the model's default voice
     ]
+    attempts = [(v, None) for v in voices]
+    if style:  # try the acting direction first; plain requests stay as the fallback
+        attempts.insert(0, (voices[0], style))
     error = ""
-    for speech in voices:
+    for speech, acting in attempts:
+        part = {"text": text, **({"speech_metadata": {"style": acting}} if acting else {})}
         config = {"responseModalities": ["AUDIO"]}
         if speech:
             config["speechConfig"] = speech
@@ -112,7 +116,7 @@ def _tts_request(model: str, text: str) -> bytes:
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 headers={"x-goog-api-key": GEMINI_API_KEY},
-                json={"contents": [{"role": "user", "parts": [{"text": text}]}], "generationConfig": config},
+                json={"contents": [{"role": "user", "parts": [part]}], "generationConfig": config},
                 timeout=600,
             )
         except requests.RequestException as exc:
@@ -129,9 +133,9 @@ def _tts_request(model: str, text: str) -> bytes:
     raise RuntimeError(error)
 
 
-def speak(text: str, out_path: str) -> None:
+def speak(text: str, out_path: str, style: str | None = None) -> None:
     def call(client, model):
-        data = _tts_request(model, text)
+        data = _tts_request(model, text, style)
         if data[:4] == b"RIFF":
             with wave.open(io.BytesIO(data)) as w:
                 params, frames = w.getparams(), w.readframes(w.getnframes())
