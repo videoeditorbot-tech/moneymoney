@@ -3,7 +3,7 @@ name: Animated Episode Pipeline
 on:
   # بعد ما التجربة تعجبك شيل علامة # من السطرين دول
   schedule:
-      - cron: "15 8,11,14 * * *"
+    - cron: "15 8,11,14 * * *"
   workflow_dispatch:
     inputs:
       mode:
