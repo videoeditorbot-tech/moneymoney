@@ -73,7 +73,7 @@ def make_outline(history: list) -> dict:
 أسلوب الحلقة "{style}": {how}
 لو الأسلوب أغلاط أو تحدي أو خطوات: كل مشهد من التاني للتاسع يبقى غلطة أو يوم أو خطوة واحدة.
 احكيه كقصة ممتعة أبطالها شخصيات الكرتون، تبدأ بتشويق وتنتهي بدرس بسيط.
-ارجع JSON: {{"topic": str, "title_ar": str, "description_ar": str, "tags": [str],
+ارجع JSON: {{"topic": str, "title_ar": str, "thumb_ar": "عنوان قصير جداً ومشوق للصورة المصغرة من 3 لـ 5 كلمات", "description_ar": str, "tags": [str],
 "scenes": [{SCENES} ملخصات قصيرة للمشاهد بالترتيب، الأول تشويق والأخير خاتمة]}}""", check)
 
 
@@ -102,6 +102,8 @@ def write_scene(outline: dict, summary: str, lib: dict) -> list:
 استخدم الأسماء دي بالظبط:
 backgrounds={list(lib['backgrounds'])}
 characters(name: poses)={chars}
+الشخصيات: omar شاب، baba عم البائع، mona ست، mudir المدير، gedo الجد، teta الجدة، yassin ولد 8 سنين، salma بنت 8 سنين.
+نوّع الشخصيات على حسب القصة.
 props={list(lib['props'])}
 ارجع JSON: {{"shots":[{{"text": str, "bg": str, "chars": [{{"name": str, "pose": str}}], "prop": str|null}}]}}
 حد أقصى شخصيتين في اللقطة، والأولى هي اللي بتتحرك شفايفها."""
