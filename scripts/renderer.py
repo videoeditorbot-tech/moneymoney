@@ -8,7 +8,9 @@ import wave
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, features
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, features
+
+from looks import PLAIN, look
 
 W, H, FPS = 1280, 720, 12
 LANCZOS = Image.Resampling.LANCZOS
@@ -38,6 +40,34 @@ def background(path: str) -> Image.Image:
     im = Image.open(path).convert("RGB")
     scale = max(W * 1.12 / im.width, H * 1.12 / im.height)
     return im.resize((math.ceil(im.width * scale), math.ceil(im.height * scale)), LANCZOS)
+
+
+@lru_cache(maxsize=30)
+def graded(path: str, style: str) -> Image.Image:
+    """Background with the color mood of the episode style."""
+    im, mood = background(path), look(style)
+    if mood.get("color"):
+        im = ImageEnhance.Color(im).enhance(mood["color"])
+    if mood["tint"]:
+        dark, light, strength = mood["tint"]
+        im = Image.blend(im, ImageOps.colorize(ImageOps.grayscale(im), dark, light), strength)
+    if mood["dim"]:  # dark edges, like a spotlight
+        edges = Image.radial_gradient("L").resize(im.size).point(lambda v: int(min(255, v * 1.4) * mood["dim"] * 1.6))
+        im = Image.composite(Image.new("RGB", im.size, "black"), im, edges)
+    return im
+
+
+def badge(text: str) -> Image.Image | None:
+    fonts = glob.glob("/usr/share/fonts/**/Noto*Arabic*Bold*.ttf", recursive=True)
+    if not text or not fonts or not features.check("raqm"):
+        return None
+    font = ImageFont.truetype(sorted(fonts)[0], 34)
+    width = int(font.getlength(text, direction="rtl")) + 48
+    layer = Image.new("RGBA", (width, 66))
+    draw = ImageDraw.Draw(layer)
+    draw.rounded_rectangle([0, 0, width - 1, 65], 22, fill=(214, 60, 40, 235), outline="white", width=3)
+    draw.text((width / 2, 33), text, font=font, anchor="mm", direction="rtl", fill="white")
+    return layer
 
 
 def caption(text: str) -> Image.Image | None:
@@ -86,17 +116,21 @@ def shot_frames(shots: list, levels: list, total: int) -> list:
     return [b - a for a, b in zip(cuts, cuts[1:])]
 
 
-def draw_shot(shot, lib, levels, start, count, index):
-    bg = background(lib["backgrounds"][shot["bg"]])
+def draw_shot(shot, lib, levels, start, count, index, style="", label=None):
+    mood = look(style) if style else PLAIN
+    bg = graded(lib["backgrounds"][shot["bg"]], style or "")
+    tag = badge(label)
     text = caption(shot["text"])
     loud = sorted(levels)[len(levels) * 3 // 4] * 0.45 if levels else 0
     for f in range(count):
         t, sec = f / max(1, count - 1), f / FPS
-        zoom = 1 + 0.09 * (t if index % 2 == 0 else 1 - t)  # alternate zoom in / out
+        zoom = 1 + mood["zoom"] * (t if index % 2 == 0 else 1 - t)  # alternate zoom in / out
         cw, ch = W * 1.12 / zoom, H * 1.12 / zoom
         x = (bg.width - cw) * (0.5 + 0.3 * (t - 0.5) * (1 if index % 3 else -1))
         y = (bg.height - ch) / 2
         frame = bg.resize((W, H), Image.Resampling.BILINEAR, box=(x, y, x + cw, y + ch))
+        if mood["split"] and len(shot["chars"]) == 2:  # two ways, side by side
+            ImageDraw.Draw(frame).line([(W / 2, 0), (W / 2, H)], fill=(255, 217, 59), width=10)
         talking = levels[min(start + f, len(levels) - 1)] > loud and (f // 2) % 2 == 0
         for i, (name, pose) in enumerate(shot["chars"]):
             poses = lib["characters"][name]
@@ -121,12 +155,17 @@ def draw_shot(shot, lib, levels, start, count, index):
                 cx = W * (0.5 if len(shot["chars"]) == 2 else 0.18)
                 top = H - 80 - im.height if animal else 170 - im.height / 2 + math.sin(sec * 3) * 8
                 frame.paste(im, (round(cx - im.width / 2), round(top)), im)
+        if tag:
+            frame.paste(tag, (W - tag.width - 24, 24), tag)
         if text:
             frame.paste(text, (0, H - text.height), text)
+        if start + f < FPS // 2:  # each scene fades in
+            frame = ImageEnhance.Brightness(frame).enhance((start + f + 1) / (FPS // 2 + 1))
         yield frame.tobytes()
 
 
-def render_scene(shots: list, audio: str, lib: dict, out_path: str, index: int) -> float:
+def render_scene(shots: list, audio: str, lib: dict, out_path: str, index: int,
+                 style: str = "", label: str | None = None) -> float:
     """Render one scene as a silent clip. Runs in its own process."""
     levels, seconds = volume(audio)
     proc = subprocess.Popen([
@@ -135,7 +174,7 @@ def render_scene(shots: list, audio: str, lib: dict, out_path: str, index: int) 
         "-pix_fmt", "yuv420p", "-r", "24", out_path], stdin=subprocess.PIPE)
     start = 0
     for shot, count in zip(shots, shot_frames(shots, levels, round(seconds * FPS))):
-        for frame in draw_shot(shot, lib, levels, start, count, index):
+        for frame in draw_shot(shot, lib, levels, start, count, index, style, label):
             proc.stdin.write(frame)
         start += count
         index += 1
@@ -148,13 +187,18 @@ def render_scene(shots: list, audio: str, lib: dict, out_path: str, index: int) 
 class Studio:
     """Renders scenes in the background while the next voice is being generated."""
 
-    def __init__(self, lib: dict):
+    def __init__(self, lib: dict, style: str = "", scenes: int = 10):
+        self.style, self.scenes = style, scenes
         self.lib, self.pool, self.jobs = lib, ProcessPoolExecutor(os.cpu_count()), []
 
     def add(self, shots: list, audio: str) -> None:
         clip = f"/tmp/clip_{len(self.jobs):02d}.mp4"
         index = len(self.jobs) * 3  # varies the camera move between scenes
-        self.jobs.append((self.pool.submit(render_scene, shots, audio, self.lib, clip, index), clip, audio))
+        n, label = len(self.jobs), look(self.style)["badge"]
+        if label and "{n}" in label:  # intro and ending are not counted
+            label = label.format(n=n) if 0 < n < self.scenes - 1 else self.style
+        job = self.pool.submit(render_scene, shots, audio, self.lib, clip, index, self.style, label)
+        self.jobs.append((job, clip, audio))
 
     def drop(self, i: int) -> None:
         del self.jobs[i]
