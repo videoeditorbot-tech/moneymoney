@@ -1,13 +1,14 @@
-name: Daily Short
+name: Animated Episode Pipeline
 
 on:
-  # بيبدأ 13:17 بتوقيت جرينتش، والفيديو بيتنشر الساعة 14:00 بالظبط
+  # بيتعمل الصبح بدري وبيتنشر 12 الضهر بتوقيت مصر.
+  # المحاولات التانية بتكمل لو الحصة المجانية وقفت، ومابتكررش الرفع.
   schedule:
-    - cron: "17 13 * * *"
+    - cron: "17 3,5,7 * * *"
   workflow_dispatch:
     inputs:
       mode:
-        description: "preview = يبعت الشورت على تليجرام بس ، full = يرفعه على يوتيوب"
+        description: "preview = مشهد واحد للتجربة ، full = حلقة كاملة ورفع"
         required: true
         default: "preview"
         type: choice
@@ -17,12 +18,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: short
+  group: episode
 
 jobs:
-  run-short:
+  run-episode:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,7 +35,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libfribidi0
       - run: pip install -r requirements.txt
-      - name: Make the Short
+      - name: Make the episode
         env:
           MODE: ${{ inputs.mode || 'full' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -43,6 +44,8 @@ jobs:
           TG_ASSETS_CHAT_ID: ${{ secrets.TG_ASSETS_CHAT_ID }}
           TG_BACKUP_CHAT_ID: ${{ secrets.TG_BACKUP_CHAT_ID }}
           YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
+          EPISODE_TOPIC: ${{ vars.EPISODE_TOPIC }}
           CHANNEL_NAME: ${{ vars.CHANNEL_NAME }}
-          SHORT_PUBLISH_UTC: ${{ vars.SHORT_PUBLISH_UTC }}
-        run: python scripts/short.py --mode "$MODE"
+          CHANNEL_THEME: ${{ vars.CHANNEL_THEME }}
+          PUBLISH_HOUR: ${{ vars.PUBLISH_HOUR }}
+        run: python scripts/run_pipeline.py --mode "$MODE"
