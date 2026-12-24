@@ -3,8 +3,9 @@ import os
 
 from config import PUBLISH_HOUR, TG_ASSETS_CHAT_ID, TG_BACKUP_CHAT_ID, today_cairo_str
 from gemini import QuotaExhausted, speak
+from looks import look
 from renderer import Studio, volume
-from storyboard_gen import library, make_outline, write_scene
+from storyboard_gen import RULES, library, make_outline, write_scene
 from tg_vault import download_file_by_id, load_state, save_state, send_document
 from yt_upload import upload_scheduled_video
 
@@ -20,7 +21,7 @@ def make_scene(state, i, lib):
         save_state(state)
     path = f"/tmp/scene_{scene['id']}.wav"
     if "audio" not in scene:
-        speak(" ".join(s["text"] for s in scene["shots"]), path)
+        speak(" ".join(s["text"] for s in scene["shots"]), path, look(state["outline"].get("format"))["voice"])
         with open(path, "rb") as f:
             scene["audio"] = send_document(TG_ASSETS_CHAT_ID, os.path.basename(path), f.read())
         scene["seconds"] = volume(path)[1]
@@ -40,17 +41,17 @@ def make_scene(state, i, lib):
 def run(mode: str):
     lib = library()
     state = load_state()
-    if state["step"] in ("NEW", "DONE"):
+    if state["step"] in ("NEW", "DONE") or state.get("rules") != RULES:
         if state.get("published_on") == today_cairo_str() and mode != "preview":
             print("Today's episode is already uploaded.")
             return
         outline = make_outline(state["history"])
-        state = {"step": "MAKING", "history": state["history"], "outline": outline,
+        state = {"step": "MAKING", "rules": RULES, "history": state["history"], "outline": outline,
                  "scenes": [{"id": i, "summary": s} for i, s in enumerate(outline["scenes"])]}
         save_state(state)
 
     if mode == "preview":  # first scene only, sent to the backup chat
-        studio = Studio(lib)
+        studio = Studio(lib, state["outline"].get("format", ""), len(state["scenes"]))
         audio = make_scene(state, 0, lib)
         studio.add(state["scenes"][0]["shots"], audio)
         studio.join(OUT)
@@ -58,7 +59,7 @@ def run(mode: str):
             send_document(TG_BACKUP_CHAT_ID, "preview.mp4", f.read(), "تجربة: أول مشهد")
         return
 
-    i, studio = 0, Studio(lib)
+    i, studio = 0, Studio(lib, state["outline"].get("format", ""), len(state["scenes"]))
     while i < len(state["scenes"]):
         audio = make_scene(state, i, lib)
         studio.add(state["scenes"][i]["shots"], audio)  # renders while we continue
