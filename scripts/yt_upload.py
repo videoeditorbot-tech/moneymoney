@@ -5,13 +5,20 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from config import target_publish_iso_cairo
 
-def upload_scheduled_video(video_path: str, title: str, description: str, tags: list[str], hour: int) -> str:
-    creds_info = json.loads(os.environ["YT_TOKEN_JSON"])
+def _youtube():
     creds = Credentials.from_authorized_user_info(
-        creds_info,
+        json.loads(os.environ["YT_TOKEN_JSON"]),
         scopes=["https://www.googleapis.com/auth/youtube.upload"],
     )
-    youtube = build("youtube", "v3", credentials=creds)
+    return build("youtube", "v3", credentials=creds)
+
+
+def set_thumbnail(video_id: str, image_path: str) -> None:
+    _youtube().thumbnails().set(videoId=video_id, media_body=MediaFileUpload(image_path)).execute()
+
+
+def upload_scheduled_video(video_path: str, title: str, description: str, tags: list[str], hour: int) -> str:
+    youtube = _youtube()
     publish_at = target_publish_iso_cairo(hour)
 
     body = {
