@@ -1,49 +1,35 @@
-name: Animated Episode Pipeline
+import json
+import os
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+from config import target_publish_iso_cairo
 
-on:
-  # بعد ما التجربة تعجبك شيل علامة # من السطرين دول
-  # schedule:
-  #   - cron: "15 8,11,14 * * *"
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: "preview = مشهد واحد للتجربة ، full = حلقة كاملة ورفع"
-        required: true
-        default: "preview"
-        type: choice
-        options: [preview, full]
+def upload_scheduled_video(video_path: str, title: str, description: str, tags: list[str], hour: int) -> str:
+    creds_info = json.loads(os.environ["YT_TOKEN_JSON"])
+    creds = Credentials.from_authorized_user_info(
+        creds_info,
+        scopes=["https://www.googleapis.com/auth/youtube.upload"],
+    )
+    youtube = build("youtube", "v3", credentials=creds)
+    publish_at = target_publish_iso_cairo(hour)
 
-permissions:
-  contents: read
-
-concurrency:
-  group: episode
-
-jobs:
-  run-episode:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-      - name: Install FFmpeg and Arabic fonts
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libfribidi0
-      - run: pip install -r requirements.txt
-      - name: Make the episode
-        env:
-          MODE: ${{ inputs.mode || 'full' }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_STATE_CHAT_ID: ${{ secrets.TG_STATE_CHAT_ID }}
-          TG_ASSETS_CHAT_ID: ${{ secrets.TG_ASSETS_CHAT_ID }}
-          TG_BACKUP_CHAT_ID: ${{ secrets.TG_BACKUP_CHAT_ID }}
-          YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
-          EPISODE_TOPIC: ${{ vars.EPISODE_TOPIC }}
-          CHANNEL_THEME: ${{ vars.CHANNEL_THEME }}
-          PUBLISH_HOUR: ${{ vars.PUBLISH_HOUR }}
-        run: python scripts/run_pipeline.py --mode "$MODE"
+    body = {
+        "snippet": {
+            "title": title[:100],
+            "description": description[:4900],
+            "tags": tags[:20],
+            "categoryId": "24",
+        },
+        "status": {
+            "privacyStatus": "private",
+            "publishAt": publish_at,
+            "selfDeclaredMadeForKids": False,
+        },
+    }
+    media = MediaFileUpload(video_path, chunksize=5 * 1024 * 1024, resumable=True)
+    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    resp = None
+    while resp is None:
+        _, resp = req.next_chunk()
+    return resp["id"]
