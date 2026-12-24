@@ -5,7 +5,7 @@ import subprocess
 from PIL import Image, ImageDraw
 
 import sfx
-from renderer import FPS, H, W, badge, cutout, font, graded, person_height
+from renderer import FPS, H, W, badge, cutout, font, graded, person_height, printable
 
 VIVID = "ماذا لو"  # the brightest look
 
@@ -16,7 +16,7 @@ def title_layer(text: str, size: int, width: int, fill: str = "#ffc928") -> Imag
     if not face:
         return layer.crop((0, 0, width, 1))
     lines, line = [], ""
-    for word in text.split():
+    for word in printable(face, text).split():
         trial = f"{line} {word}".strip()
         if face.getlength(trial, direction="rtl") > width - 40 and line:
             lines.append(line)
@@ -72,7 +72,7 @@ def card(lib: dict, bg_name: str, name: str, title: str, subtitle: str, cast: li
         for i, who in enumerate(cast[:2]):
             im = cutout(pick(lib, who, "happy", "idle"), person_height(who, 440))
             place(frame, im, W * (0.82, 0.18)[i] - im.width / 2,
-                  H - im.height + 10 + rise * 400 - abs(math.sin(sec * 4 + i)) * 18)
+                  H - im.height + 10 + rise * 400)
         place(frame, big, 60, 40 - rise * 300)
         if sec > 0.8:
             place(frame, small, 100, 60 + big.height)
