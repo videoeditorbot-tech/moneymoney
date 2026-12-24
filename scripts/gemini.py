@@ -80,7 +80,8 @@ def parse_json(text: str) -> dict:
 
     collect(values)
     if shots:
-        return {"shots": shots}
+        first = values[0] if isinstance(values[0], dict) else {}
+        return {**first, "shots": shots}
     for value in values:
         if isinstance(value, dict):
             return value
