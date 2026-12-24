@@ -3,6 +3,7 @@ import array
 import glob
 import math
 import os
+import re
 import subprocess
 import wave
 from concurrent.futures import ProcessPoolExecutor
@@ -73,11 +74,37 @@ def font(size: int):
     return ImageFont.truetype(sorted(fonts)[0], size)
 
 
+# what to write instead when the Arabic font has no drawing for a character
+FALLBACK = str.maketrans("0123456789?,;%", "٠١٢٣٤٥٦٧٨٩؟،؛٪")
+
+
+@lru_cache(maxsize=2000)
+def has_glyph(face, char: str) -> bool:
+    """A missing character is drawn as the same box as an impossible one."""
+    def shape(c):
+        mask = face.getmask(c)
+        return mask.size, bytes(mask)
+    return char.isspace() or shape(char) != shape("\U0010FFFD")
+
+
+def printable(face, text: str) -> str:
+    """Keep only what the font can really draw, so no empty boxes appear."""
+    out = []
+    for char in text:
+        if not has_glyph(face, char):
+            char = char.translate(FALLBACK)
+            if not has_glyph(face, char):
+                continue
+        out.append(char)
+    return "".join(out).strip()
+
+
 def badge(text: str) -> Image.Image | None:
     fonts = glob.glob("/usr/share/fonts/**/Noto*Arabic*Bold*.ttf", recursive=True)
     if not text or not fonts or not features.check("raqm"):
         return None
     font = ImageFont.truetype(sorted(fonts)[0], 34)
+    text = printable(font, text)
     width = int(font.getlength(text, direction="rtl")) + 48
     layer = Image.new("RGBA", (width, 66))
     draw = ImageDraw.Draw(layer)
@@ -86,12 +113,26 @@ def badge(text: str) -> Image.Image | None:
     return layer
 
 
+def clean(text: str) -> str:
+    """Emojis have no glyph in the Arabic font and show as empty boxes."""
+    return re.sub(r"[\U00002190-\U00002BFF\U0000FE0F\U0001F000-\U0001FAFF]", "", text).strip()
+
+
+def lip_sync(poses: dict, pose: str, talking: bool) -> str:
+    """The talk drawing only matches idle. Swapping it with any other pose makes the body jump."""
+    path = poses.get(pose) or poses.get("idle") or poses.get("happy") or next(iter(poses.values()))
+    if talking and path == poses.get("idle"):
+        return poses.get("talk", path)
+    return path
+
+
 def caption(text: str) -> Image.Image | None:
     fonts = glob.glob("/usr/share/fonts/**/Noto*Arabic*Bold*.ttf", recursive=True)
     if not fonts or not features.check("raqm"):
         print("WARNING: Arabic captions disabled (font or raqm missing)")
         return None
     font = ImageFont.truetype(sorted(fonts)[0], 40)
+    text = printable(font, text)
     lines, line = [], ""
     for word in text.split():
         trial = f"{line} {word}".strip()
@@ -137,9 +178,7 @@ def draw_shot(shot, lib, levels, start, count, index, style="", label=None, befo
     mood = look(style) if style else PLAIN
     bg = graded(lib["backgrounds"][shot["bg"]], style or "")
     tag = badge(label)
-    text = caption(shot["text"])
-    move = index % 4  # 1: walk, 2: close-up, 3: swap sides
-    close = move == 2 and len(shot["chars"]) == 1 and not shot.get("prop")
+    text = caption(clean(shot["text"]))
     loud = sorted(levels)[len(levels) * 3 // 4] * 0.45 if levels else 0
     for f in range(count):
         t, sec = f / max(1, count - 1), f / FPS
@@ -153,25 +192,11 @@ def draw_shot(shot, lib, levels, start, count, index, style="", label=None, befo
         talking = levels[min(start + f, len(levels) - 1)] > loud and (f // 2) % 2 == 0
         for i, (name, pose) in enumerate(shot["chars"]):
             poses = lib["characters"][name]
-            path = poses.get(pose) or poses.get("idle") or poses.get("happy") or next(iter(poses.values()))
-            if i == 0 and talking:
-                path = poses.get("talk", path)
-            im = cutout(path, 720 if close else person_height(name, 500))
-            spot = 0.5 if len(shot["chars"]) == 1 else (0.72, 0.28)[i ^ (move == 3)]
-            side = 1 if spot >= 0.5 else -1
-            shift, hop = 0.0, math.sin(sec * 5 + i * 2) * 5
-            if name not in before:  # walks in from the side
-                shift += side * (1 - min(1, sec / 0.8)) ** 2 * W * 0.6
-            elif move == 1:  # takes a few steps
-                shift += side * (1 - min(1, sec / 1.6)) * 190
-            left = (count - f) / FPS
-            if name not in after and left < 0.5:  # walks out
-                shift += side * (1 - left / 0.5) ** 2 * W * 0.6
-            if abs(shift) > 4:  # stepping: bounce and lean
-                hop = -abs(math.sin(sec * 10)) * 16
-                im = im.rotate(math.sin(sec * 10) * 3, Image.Resampling.BILINEAR, expand=True)
-            y = (120 if close else H - im.height - 80) + hop + (-6 if i == 0 and talking else 0)
-            frame.paste(im, (round(W * spot - im.width / 2 + shift), round(y)), im)
+            im = cutout(lip_sync(poses, pose, i == 0 and talking), person_height(name, 500))
+            spot = 0.5 if len(shot["chars"]) == 1 else (0.72, 0.28)[i]
+            # people stand still; a newcomer just slides a few steps into place
+            enter = 0 if name in before else (1 - min(1.0, sec / 0.35)) ** 2 * 60 * (1 if spot >= 0.5 else -1)
+            frame.paste(im, (round(W * spot - im.width / 2 + enter), H - im.height - 80), im)
         if shot.get("prop"):
             pop = min(1.0, max(0.0, (sec - 0.8) / 0.35))
             if pop:
@@ -180,10 +205,10 @@ def draw_shot(shot, lib, levels, start, count, index, style="", label=None, befo
                 if animal and len(shot["chars"]) == 2:
                     height = min(height, 280)  # fits between the two characters
                 base = cutout(lib["props"][shot["prop"]], height)
-                k = pop * (1 + 0.25 * math.sin(pop * math.pi))  # bounce
+                k = 0.7 + 0.3 * pop
                 im = base.resize((max(1, round(base.width * k)), max(1, round(base.height * k))))
                 cx = W * (0.5 if len(shot["chars"]) == 2 else 0.18)
-                top = H - 80 - im.height if animal else 170 - im.height / 2 + math.sin(sec * 3) * 8
+                top = H - 80 - im.height if animal else 170 - im.height / 2
                 frame.paste(im, (round(cx - im.width / 2), round(top)), im)
         if tag:
             frame.paste(tag, (W - tag.width - 24, 24), tag)
