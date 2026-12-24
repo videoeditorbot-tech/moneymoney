@@ -12,15 +12,15 @@ from PIL import Image, ImageDraw
 
 import sfx
 from cards import pick, title_layer
-from config import CHANNEL_NAME, TG_ASSETS_CHAT_ID, TG_BACKUP_CHAT_ID
+from config import CAIRO, CHANNEL_NAME, TG_ASSETS_CHAT_ID
 from gemini import QuotaExhausted, ask_json, speak
 from renderer import cutout, person_height, volume
 from storyboard_gen import BANNED, CONTENT_RULES, library
-from tg_vault import BASE_URL, download_file_by_id, send_document
+from tg_vault import BASE_URL, download_file_by_id, send_document, send_video
 
 W, H, FPS = 720, 1280, 15
 OUT, VOICE, MIX = "/tmp/short.mp4", "/tmp/short.wav", "/tmp/short_mix.wav"
-PUBLISH_UTC = int(os.environ.get("SHORT_PUBLISH_UTC", "").strip() or 14)
+PUBLISH_HOUR = int(os.environ.get("SHORT_PUBLISH_HOUR", "").strip() or 18)  # Cairo time
 KINDS = ["معلومة غريبة", "ماذا لو", "غلطة وحلها", "لغز بإجابة في الآخر", "نصيحة سريعة", "حكاية في دقيقة"]
 
 
@@ -144,11 +144,11 @@ def add_effects(script: dict) -> None:
 
 
 def publish_time() -> str:
-    now = datetime.now(timezone.utc)
-    target = now.replace(hour=PUBLISH_UTC, minute=0, second=0, microsecond=0)
+    now = datetime.now(CAIRO)
+    target = now.replace(hour=PUBLISH_HOUR, minute=0, second=0, microsecond=0)
     if target < now + timedelta(minutes=10):  # the run started late: publish shortly
         target = now + timedelta(minutes=15)
-    return target.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return target.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def run(mode: str) -> None:
@@ -161,9 +161,8 @@ def run(mode: str) -> None:
     speak(" ".join(s["text"] for s in script["shots"]), VOICE, "energetic, fast and curious")
     add_effects(script)
     render(script, lib)
+    send_video(OUT, f"{'تجربة ' if mode == 'preview' else ''}شورت: {script['title']}")
     if mode == "preview":
-        with open(OUT, "rb") as f:
-            send_document(TG_BACKUP_CHAT_ID, "short.mp4", f.read(), f"تجربة شورت: {script['title']}")
         return
     from yt_upload import upload_scheduled_video
 
