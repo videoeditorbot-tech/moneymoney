@@ -17,9 +17,9 @@ def set_thumbnail(video_id: str, image_path: str) -> None:
     _youtube().thumbnails().set(videoId=video_id, media_body=MediaFileUpload(image_path)).execute()
 
 
-def upload_scheduled_video(video_path: str, title: str, description: str, tags: list[str], hour: int) -> str:
+def upload_scheduled_video(video_path: str, title: str, description: str, tags: list[str], hour: int = 18, publish_at: str | None = None) -> str:
     youtube = _youtube()
-    publish_at = target_publish_iso_cairo(hour)
+    publish_at = publish_at or target_publish_iso_cairo(hour)
 
     body = {
         "snippet": {
