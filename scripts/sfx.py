@@ -1,4 +1,4 @@
-"""Sound effects only (no music), synthesized in code."""
+ """Sound effects only (no music), synthesized in code."""
 import array
 import math
 import random
