@@ -1,16 +1,33 @@
 import argparse
 import os
 
-from config import PUBLISH_HOUR, TG_ASSETS_CHAT_ID, TG_BACKUP_CHAT_ID, today_cairo_str
+from cards import card, thumbnail
+from config import CHANNEL_NAME, PUBLISH_HOUR, TG_ASSETS_CHAT_ID, TG_BACKUP_CHAT_ID, today_cairo_str
 from gemini import QuotaExhausted, speak
 from looks import look
 from renderer import Studio, volume
 from storyboard_gen import RULES, library, make_outline, write_scene
 from tg_vault import download_file_by_id, load_state, save_state, send_document
-from yt_upload import upload_scheduled_video
+from yt_upload import set_thumbnail, upload_scheduled_video
 
 MIN_SEC, MAX_SEC, MAX_SCENES = 11 * 60, 15 * 60, 14
 OUT = "/tmp/episode.mp4"
+THUMB = "/tmp/thumbnail.jpg"
+
+
+def extras(state, lib):
+    """Intro, ending and thumbnail, using the people and things of this episode."""
+    o = state["outline"]
+    shots = [s for scene in state["scenes"] for s in scene.get("shots", [])]
+    cast = list(dict.fromkeys(name for s in shots for name, _ in s["chars"])) or list(lib["characters"])
+    prop = next((s["prop"] for s in shots if s.get("prop")), None)
+    title = o.get("thumb_ar") or o["title_ar"]
+    label = o.get("format", "")
+    thumbnail(lib, title, label, shots[0]["bg"], cast, prop, THUMB)
+    intro = card(lib, shots[0]["bg"], "intro", o["title_ar"], CHANNEL_NAME, cast, 4, [(0.1, "whoosh"), (0.8, "ding")])
+    outro = card(lib, shots[-1]["bg"], "outro", "اشترك في القناة", CHANNEL_NAME or "وفعّل الجرس علشان يوصلك الجديد",
+                 cast, 6, [(0.1, "whoosh"), (0.8, "ding"), (2.0, "pop")])
+    return intro, outro
 
 
 def make_scene(state, i, lib):
@@ -54,7 +71,9 @@ def run(mode: str):
         studio = Studio(lib, state["outline"].get("format", ""), len(state["scenes"]))
         audio = make_scene(state, 0, lib)
         studio.add(state["scenes"][0]["shots"], audio)
-        studio.join(OUT)
+        studio.join(OUT, *extras(state, lib))
+        with open(THUMB, "rb") as f:
+            send_document(TG_BACKUP_CHAT_ID, "thumbnail.jpg", f.read(), "الصورة المصغرة")
         with open(OUT, "rb") as f:
             send_document(TG_BACKUP_CHAT_ID, "preview.mp4", f.read(), "تجربة: أول مشهد")
         return
@@ -71,7 +90,7 @@ def run(mode: str):
         studio.drop(-2)  # keep the ending
         del state["scenes"][-2]
 
-    seconds = studio.join(OUT)
+    seconds = studio.join(OUT, *extras(state, lib))
     print(f"Video length: {seconds / 60:.1f} minutes")
     if seconds < MIN_SEC:
         raise RuntimeError("Video is shorter than 11 minutes, not uploading")
@@ -80,7 +99,11 @@ def run(mode: str):
                                                o.get("tags", []), PUBLISH_HOUR)
     state = {"step": "DONE", "history": state["history"] + [o["topic"]],
              "published_on": today_cairo_str(), "video_id": state["video_id"]}
-    save_state(state)
+    save_state(state)  # saved first, so a thumbnail problem can't cause a second upload
+    try:
+        set_thumbnail(state["video_id"], THUMB)
+    except Exception as exc:
+        print(f"Thumbnail not set (the channel may need phone verification): {exc}")
     print(f"Uploaded: https://youtu.be/{state['video_id']}")
 
 
