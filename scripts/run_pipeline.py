@@ -7,7 +7,7 @@ from gemini import QuotaExhausted, speak
 from looks import look
 from renderer import Studio, volume
 from storyboard_gen import RULES, library, make_outline, write_scene
-from tg_vault import download_file_by_id, load_state, save_state, send_document
+from tg_vault import download_file_by_id, load_state, save_state, send_document, send_video
 from yt_upload import set_thumbnail, upload_scheduled_video
 
 MIN_SEC, MAX_SEC, MAX_SCENES = 11 * 60, 15 * 60, 14
@@ -74,8 +74,7 @@ def run(mode: str):
         studio.join(OUT, *extras(state, lib))
         with open(THUMB, "rb") as f:
             send_document(TG_BACKUP_CHAT_ID, "thumbnail.jpg", f.read(), "الصورة المصغرة")
-        with open(OUT, "rb") as f:
-            send_document(TG_BACKUP_CHAT_ID, "preview.mp4", f.read(), "تجربة: أول مشهد")
+        send_video(OUT, "تجربة: أول مشهد")
         return
 
     i, studio = 0, Studio(lib, state["outline"].get("format", ""), len(state["scenes"]))
@@ -95,6 +94,7 @@ def run(mode: str):
     if seconds < MIN_SEC:
         raise RuntimeError("Video is shorter than 11 minutes, not uploading")
     o = state["outline"]
+    send_video(OUT, o["title_ar"])  # before YouTube, so you get it even if the upload fails
     state["video_id"] = upload_scheduled_video(OUT, o["title_ar"], o["description_ar"],
                                                o.get("tags", []), PUBLISH_HOUR)
     state = {"step": "DONE", "history": state["history"] + [o["topic"]],
