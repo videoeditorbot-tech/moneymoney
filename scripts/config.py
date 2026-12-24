@@ -20,7 +20,7 @@ TG_BACKUP_CHAT_ID = int(_env("TG_BACKUP_CHAT_ID"))
 
 EPISODE_TOPIC = os.environ.get("EPISODE_TOPIC", "").strip()
 CHANNEL_THEME = _env("CHANNEL_THEME", "المال والاقتصاد بشكل مبسط وممتع")
-PUBLISH_HOUR = int(_env("PUBLISH_HOUR", "18"))
+PUBLISH_HOUR = int(_env("PUBLISH_HOUR", "12"))
 CHANNEL_NAME = os.environ.get("CHANNEL_NAME", "").strip()
 TTS_VOICE = _env("TTS_VOICE", "Charon")
 TEXT_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
