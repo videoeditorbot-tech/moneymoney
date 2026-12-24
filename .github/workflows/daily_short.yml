@@ -1,0 +1,48 @@
+name: Daily Short
+
+on:
+  # بيتعمل العصر، وبيتنشر الساعة 6 المغرب بتوقيت مصر
+  schedule:
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview = يبعت الشورت على تليجرام بس ، full = يرفعه على يوتيوب"
+        required: true
+        default: "preview"
+        type: choice
+        options: [preview, full]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: short
+
+jobs:
+  run-short:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install FFmpeg and Arabic fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libfribidi0
+      - run: pip install -r requirements.txt
+      - name: Make the Short
+        env:
+          MODE: ${{ inputs.mode || 'full' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_STATE_CHAT_ID: ${{ secrets.TG_STATE_CHAT_ID }}
+          TG_ASSETS_CHAT_ID: ${{ secrets.TG_ASSETS_CHAT_ID }}
+          TG_BACKUP_CHAT_ID: ${{ secrets.TG_BACKUP_CHAT_ID }}
+          YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
+          CHANNEL_NAME: ${{ vars.CHANNEL_NAME }}
+          SHORT_PUBLISH_HOUR: ${{ vars.SHORT_PUBLISH_HOUR }}
+        run: python scripts/short.py --mode "$MODE"
