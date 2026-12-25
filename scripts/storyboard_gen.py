@@ -1,4 +1,5 @@
 """Writes the episode, using only the drawings that exist in assets/."""
+import difflib
 import glob
 import os
 
@@ -6,7 +7,7 @@ from config import ASSETS_DIR, CHANNEL_THEME, EPISODE_TOPIC
 from gemini import ask_json
 
 SCENES = 10
-RULES = 5  # raise this after changing the rules, so a saved old episode is dropped
+RULES = 6  # raise this after changing the rules, so a saved old episode is dropped
 
 FIRST_TOPIC = "ماذا لو اختفى المال وعدنا للمقايضة؟"
 # one style per episode, in order, so two episodes in a row never feel the same: (name, how to tell it)
@@ -71,13 +72,48 @@ def make_outline(history: list) -> dict:
 ممنوع تكرار المواضيع دي: {history[-30:]}
 {CONTENT_RULES}
 أسلوب الحلقة "{style}": {how}
+كل مشهد لازم يبقى موقف مختلف تماماً والأحداث تتصاعد. ممنوع تكرار نفس الفكرة (زي مقايضة ورا مقايضة).
+ممنوع تذكر معلومة تاريخية أو أصل كلمة إلا لو مشهورة ومؤكدة.
 لو الأسلوب أغلاط أو تحدي أو خطوات: كل مشهد من التاني للتاسع يبقى غلطة أو يوم أو خطوة واحدة.
 احكيه كقصة ممتعة أبطالها شخصيات الكرتون، تبدأ بتشويق وتنتهي بدرس بسيط.
 ارجع JSON: {{"topic": str, "title_ar": str, "thumb_ar": "عنوان قصير جداً ومشوق للصورة المصغرة من 3 لـ 5 كلمات", "description_ar": str, "tags": [str],
 "scenes": [{SCENES} ملخصات قصيرة للمشاهد بالترتيب، الأول تشويق والأخير خاتمة]}}""", check)
 
 
-def write_scene(outline: dict, summary: str, lib: dict) -> list:
+def drop_repeats(shots: list, earlier: list) -> list:
+    """Remove sentences that are nearly the same as one already said."""
+    seen, kept = list(earlier), []
+    for shot in shots:
+        if any(difflib.SequenceMatcher(None, shot["text"], old).ratio() > 0.72 for old in seen):
+            continue
+        seen.append(shot["text"])
+        kept.append(shot)
+    return kept
+
+
+def proofread(shots: list) -> list:
+    """One extra pass for broken or odd words. If it fails, the script is used as it is."""
+    lines = [s["text"] for s in shots]
+
+    def check(d):
+        fixed = [str(x).strip() for x in d["lines"]]
+        if len(fixed) != len(lines) or not all(fixed):
+            raise ValueError("proofreading changed the number of lines")
+        return fixed
+
+    try:
+        fixed = ask_json(f"""راجع السطور دي كمدقق لغوي للعامية المصرية: صلح الكلمات المكسورة أو الغريبة أو اللي ملهاش معنى
+والإملاء، وخلي كل جملة طبيعية ومفهومة، من غير ما تغير المعنى أو عدد السطور.
+ارجع JSON: {{"lines": [str]}}
+{lines}""", check)
+    except Exception as exc:
+        print(f"Proofreading skipped: {str(exc)[:150]}")
+        return proofread(drop_repeats(shots, earlier))
+    return [{**shot, "text": text} for shot, text in zip(shots, fixed)]
+
+
+def write_scene(outline: dict, summary: str, lib: dict, earlier: list | None = None) -> list:
+    earlier = earlier or []
     chars = {n: sorted(p) for n, p in lib["characters"].items()}
 
     def check(d):
@@ -97,6 +133,8 @@ def write_scene(outline: dict, summary: str, lib: dict) -> list:
 
     prompt = f"""اكتب مشهد من حلقة "{outline['title_ar']}" بالعامية المصرية على لسان راوي.
 المشهد: {summary}
+اللي اتقال قبل كده في الحلقة (ممنوع تعيده أو تعيد نفس الموقف بصياغة تانية): {" ".join(earlier[-40:])}
+ابني على اللي فات بحدث جديد أكبر أو مفاجأة، ومن غير مواعظ. الأسلوب كوميدي خفيف يناسب العيلة والشباب.
 {CONTENT_RULES}
 المطلوب من 170 لـ 190 كلمة، مقسمة لقطات، كل لقطة جملة من 10 لـ 18 كلمة، من غير إيموجي أو إرشادات إخراج.
 استخدم الأسماء دي بالظبط:
@@ -117,6 +155,7 @@ props={list(lib['props'])}
         if words(shots) >= 150:
             break
         written = " ".join(s["text"] for s in shots)
+        shots = drop_repeats(shots, earlier)
         shots += ask_json(f"""{prompt}
 
 الجزء ده اتكتب خلاص: {written}
