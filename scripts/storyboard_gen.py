@@ -5,6 +5,7 @@ import os
 
 from config import ASSETS_DIR, CHANNEL_THEME, EPISODE_TOPIC
 from gemini import ask_json
+from guard import good_image
 
 SCENES = 10
 RULES = 6  # raise this after changing the rules, so a saved old episode is dropped
@@ -33,7 +34,7 @@ BANNED = ("تضخم", "دولار", "سعر الصرف", "سياس", "الحكو
 def library() -> dict:
     def files(kind):
         return sorted(p for p in glob.glob(os.path.join(ASSETS_DIR, kind, "*"))
-                      if p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")))
+                      if p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and good_image(p))
 
     def stem(p):
         return os.path.splitext(os.path.basename(p))[0].lower()
