@@ -14,6 +14,7 @@ import sfx
 from cards import pick, title_layer
 from config import CAIRO, CHANNEL_NAME, TG_ASSETS_CHAT_ID
 from gemini import QuotaExhausted, ask_json, speak
+from guard import check_video, notify, preflight
 from renderer import clean, cutout, lip_sync, person_height, volume
 from storyboard_gen import BANNED, CONTENT_RULES, library
 from tg_vault import BASE_URL, download_file_by_id, send_document, send_video
@@ -126,6 +127,8 @@ def render(script: dict, lib: dict) -> None:
                     fit = min(1.0, 420 / base.width) * (0.7 + 0.3 * pop)
                     im = base.resize((max(1, round(base.width * fit)), max(1, round(base.height * fit))))
                     frame.paste(im, (round(W / 2 - im.width / 2), round(480 - im.height / 2)), im)
+            # a thin bar shows the Short is almost over, so people stay to the end
+            ImageDraw.Draw(frame).rectangle([0, 0, W * (start + f + 1) / total, 9], fill=(255, 201, 40))
             proc.stdin.write(frame.tobytes())
         start = end
     proc.stdin.close()
@@ -165,6 +168,7 @@ def run(mode: str) -> None:
     speak(" ".join(s["text"] for s in script["shots"]), VOICE, "energetic, fast and curious")
     add_effects(script)
     render(script, lib)
+    check_video(OUT, 10)
     send_video(OUT, f"{'تجربة ' if mode == 'preview' else ''}شورت: {script['title']}")
     if mode == "preview":
         return
@@ -185,10 +189,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["preview", "full"], default="preview")
     try:
+        preflight()
         run(parser.parse_args().mode)
     except QuotaExhausted as exc:
+        notify("⏳ حصة Gemini المجانية خلصت، مفيش شورت المرة دي.")
         print(f"Free quota used up, no Short this time.\n{exc}")
         raise SystemExit(1)
+    except Exception as exc:
+        notify(f"❌ الشورت وقف: {type(exc).__name__}: {str(exc)[:600]}")
+        raise
 
 
 if __name__ == "__main__":
