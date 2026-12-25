@@ -1,4 +1,5 @@
 """Gemini is used for text and voice only, never for images."""
+import array
 import base64
 import io
 import json
@@ -143,6 +144,10 @@ def speak(text: str, out_path: str, style: str | None = None) -> None:
             rate, ch = params.framerate, params.nchannels
         else:  # raw PCM
             frames, rate, ch = data, 24000, 1
+        seconds = len(frames) / (2 * rate * ch)
+        samples = array.array("h", frames[:len(frames) // 2 * 2])
+        if seconds < len(text.split()) / 6 or max(map(abs, samples), default=0) < 500:
+            raise ValueError(f"voice is cut off or silent ({seconds:.1f}s)")
         with wave.open(out_path, "wb") as w:
             w.setnchannels(ch)
             w.setsampwidth(2)
