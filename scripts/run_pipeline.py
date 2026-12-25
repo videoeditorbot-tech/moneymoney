@@ -34,7 +34,8 @@ def make_scene(state, i, lib):
     """Script + voice for one scene, saved at once so a later run can resume."""
     scene = state["scenes"][i]
     if "shots" not in scene:
-        scene["shots"] = write_scene(state["outline"], scene["summary"], lib)
+        scene["shots"] = write_scene(state["outline"], scene["summary"], lib,
+                                     [s["text"] for done in state["scenes"][:i] for s in done.get("shots", [])])
         save_state(state)
     path = f"/tmp/scene_{scene['id']}.wav"
     if "audio" not in scene:
@@ -79,12 +80,14 @@ def run(mode: str):
 
     i, studio = 0, Studio(lib, state["outline"].get("format", ""), len(state["scenes"]))
     while i < len(state["scenes"]):
+        # if the episode is running short, add a new twist BEFORE the ending, never after it
+        spoken = sum(s.get("seconds", 0) for s in state["scenes"][:i])
+        if i == len(state["scenes"]) - 1 and spoken + 70 < MIN_SEC and len(state["scenes"]) < MAX_SCENES:
+            state["scenes"].insert(i, {"id": len(state["scenes"]),
+                                       "summary": "تطور جديد ومفاجئ في القصة، بمكان وموقف ما ظهروش قبل كده"})
         audio = make_scene(state, i, lib)
         studio.add(state["scenes"][i]["shots"], audio)  # renders while we continue
         i += 1
-        total = sum(s.get("seconds", 0) for s in state["scenes"][:i])
-        if i == len(state["scenes"]) and total < MIN_SEC and i < MAX_SCENES:
-            state["scenes"].append({"id": i, "summary": "مثال حياتي إضافي ومفيد عن الموضوع، ثم توديع قصير"})
     while sum(s["seconds"] for s in state["scenes"]) > MAX_SEC:
         studio.drop(-2)  # keep the ending
         del state["scenes"][-2]
