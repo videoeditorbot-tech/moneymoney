@@ -4,6 +4,7 @@ import os
 from cards import card, thumbnail
 from config import CHANNEL_NAME, PUBLISH_HOUR, TG_ASSETS_CHAT_ID, TG_BACKUP_CHAT_ID, today_cairo_str
 from gemini import QuotaExhausted, speak
+from guard import chapters, check_video, notify, preflight
 from looks import look
 from renderer import Studio, volume
 from storyboard_gen import RULES, library, make_outline, write_scene
@@ -59,6 +60,11 @@ def make_scene(state, i, lib):
 def run(mode: str):
     lib = library()
     state = load_state()
+    if state["step"] == "UPLOADING" and mode != "preview":
+        # the last run stopped during the upload: uploading again could publish it twice
+        notify("⚠️ الرفع اللي فات ماتأكدش. افتح YouTube Studio: لو الحلقة موجودة سيبها، "
+               "ولو مش موجودة فك تثبيت رسالة state في جروب الحالة.")
+        return
     if state["step"] in ("NEW", "DONE") or state.get("rules") != RULES:
         if state.get("published_on") == today_cairo_str() and mode != "preview":
             print("Today's episode is already uploaded.")
@@ -97,8 +103,12 @@ def run(mode: str):
     if seconds < MIN_SEC:
         raise RuntimeError("Video is shorter than 11 minutes, not uploading")
     o = state["outline"]
+    check_video(OUT, MIN_SEC)
     send_video(OUT, o["title_ar"])  # before YouTube, so you get it even if the upload fails
-    state["video_id"] = upload_scheduled_video(OUT, o["title_ar"], o["description_ar"],
+    description = f"{o['description_ar']}\n\n{chapters(state['scenes'], 4)}"
+    state["step"] = "UPLOADING"
+    save_state(state)
+    state["video_id"] = upload_scheduled_video(OUT, o["title_ar"], description,
                                                o.get("tags", []), PUBLISH_HOUR)
     state = {"step": "DONE", "history": state["history"] + [o["topic"]],
              "published_on": today_cairo_str(), "video_id": state["video_id"]}
@@ -107,6 +117,7 @@ def run(mode: str):
         set_thumbnail(state["video_id"], THUMB)
     except Exception as exc:
         print(f"Thumbnail not set (the channel may need phone verification): {exc}")
+    notify(f"✅ الحلقة اترفعت: https://youtu.be/{state['video_id']}")
     print(f"Uploaded: https://youtu.be/{state['video_id']}")
 
 
@@ -114,9 +125,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["preview", "full"], default="preview")
     try:
+        preflight()
         run(parser.parse_args().mode)
     except QuotaExhausted as exc:
+        notify("⏳ حصة Gemini المجانية خلصت. الشغل اتحفظ وهيكمل في التشغيلة الجاية.")
         print(f"Free quota used up. Progress is saved; the next run continues.\n{exc}")
+
+    except Exception as exc:
+        notify(f"❌ الحلقة الطويلة وقفت: {type(exc).__name__}: {str(exc)[:600]}")
+        raise
 
 
 if __name__ == "__main__":
