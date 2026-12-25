@@ -50,7 +50,7 @@ def write_script(history: list, lib: dict) -> dict:
             prop = s.get("prop") if s.get("prop") in lib["props"] else None
             shots.append({"text": text, "bg": bg, "chars": cast, "prop": prop})
         words = sum(len(s["text"].split()) for s in shots)
-        if not 60 <= words <= 135:  # longer than this passes a minute
+        if not 35 <= words <= 75:  # about 20 to 30 seconds
             raise ValueError(f"short script has {words} words")
         found = [w for w in BANNED if w in json.dumps(d, ensure_ascii=False)]
         if found:
@@ -60,7 +60,9 @@ def write_script(history: list, lib: dict) -> dict:
     prompt = f"""اكتب فيديو يوتيوب شورت كرتون بالعامية المصرية، نوعه "{kind}"، عن المال أو مهارات الحياة اليومية.
 {CONTENT_RULES}
 ممنوع تكرار: {history[-40:]}
-من 85 لـ 110 كلمة، 6 لقطات، أول جملة تشد المشاهد في ثانيتين، وآخر جملة درس أو سؤال للمشاهدين.
+من 45 لـ 60 كلمة بالظبط، 4 لقطات. ابدأ بأغرب معلومة أو موقف على طول من غير أي تمهيد، وآخر جملة سؤال قصير للمشاهدين.
+غير تعبير الشخصية (pose) في كل لقطة. جمل عامية سليمة ومفهومة.
+ممنوع تذكر معلومة تاريخية أو أصل كلمة إلا لو مشهورة ومؤكدة.
 backgrounds={list(lib['backgrounds'])}
 characters(name: poses)={chars}
 props={list(lib['props'])}
