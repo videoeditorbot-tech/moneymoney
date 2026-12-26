@@ -17,7 +17,7 @@ THUMB = "/tmp/thumbnail.jpg"
 
 
 def extras(state, lib):
-    """Intro, ending and thumbnail, using the people and things of this episode."""
+    """Ending and thumbnail, using the people and things of this episode."""
     o = state["outline"]
     shots = [s for scene in state["scenes"] for s in scene.get("shots", [])]
     cast = list(dict.fromkeys(name for s in shots for name, _ in s["chars"])) or list(lib["characters"])
@@ -25,10 +25,9 @@ def extras(state, lib):
     title = o.get("thumb_ar") or o["title_ar"]
     label = o.get("format", "")
     thumbnail(lib, title, label, shots[0]["bg"], cast, prop, THUMB)
-    intro = card(lib, shots[0]["bg"], "intro", o["title_ar"], CHANNEL_NAME, cast, 4, [(0.1, "whoosh"), (0.8, "ding")])
     outro = card(lib, shots[-1]["bg"], "outro", "اشترك في القناة", CHANNEL_NAME or "وفعّل الجرس علشان يوصلك الجديد",
-                 cast, 6, [(0.1, "whoosh"), (0.8, "ding"), (2.0, "pop")])
-    return intro, outro
+                 cast, 3, [(0.1, "whoosh"), (0.8, "ding")])
+    return None, outro  # no title card: the story starts in the first second
 
 
 def make_scene(state, i, lib):
@@ -36,7 +35,8 @@ def make_scene(state, i, lib):
     scene = state["scenes"][i]
     if "shots" not in scene:
         scene["shots"] = write_scene(state["outline"], scene["summary"], lib,
-                                     [s["text"] for done in state["scenes"][:i] for s in done.get("shots", [])])
+                                     [s["text"] for done in state["scenes"][:i] for s in done.get("shots", [])],
+                                     "first" if i == 0 else "last" if i == len(state["scenes"]) - 1 else "")
         save_state(state)
     path = f"/tmp/scene_{scene['id']}.wav"
     if "audio" not in scene:
@@ -88,7 +88,7 @@ def run(mode: str):
     while i < len(state["scenes"]):
         # if the episode is running short, add a new twist BEFORE the ending, never after it
         spoken = sum(s.get("seconds", 0) for s in state["scenes"][:i])
-        if i == len(state["scenes"]) - 1 and spoken + 70 < MIN_SEC and len(state["scenes"]) < MAX_SCENES:
+        if i == len(state["scenes"]) - 1 and spoken + 40 < MIN_SEC and len(state["scenes"]) < MAX_SCENES:
             state["scenes"].insert(i, {"id": len(state["scenes"]),
                                        "summary": "تطور جديد ومفاجئ في القصة، بمكان وموقف ما ظهروش قبل كده"})
         audio = make_scene(state, i, lib)
@@ -105,7 +105,7 @@ def run(mode: str):
     o = state["outline"]
     check_video(OUT, MIN_SEC)
     send_video(OUT, o["title_ar"])  # before YouTube, so you get it even if the upload fails
-    description = f"{o['description_ar']}\n\n{chapters(state['scenes'], 4)}"
+    description = f"{o['description_ar']}\n\n{chapters(state['scenes'], 0)}"
     state["step"] = "UPLOADING"
     save_state(state)
     state["video_id"] = upload_scheduled_video(OUT, o["title_ar"], description,
