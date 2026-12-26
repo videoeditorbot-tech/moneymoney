@@ -173,6 +173,23 @@ def shot_frames(shots: list, levels: list, total: int) -> list:
     return [b - a for a, b in zip(cuts, cuts[1:])]
 
 
+def focus_point(shot: dict, lib: dict) -> tuple:
+    """Where the camera looks: the object if there is one, otherwise the speaker's face."""
+    two = len(shot["chars"]) == 2
+    if shot.get("prop"):
+        animal = "animals" in lib["props"][shot["prop"]].replace("\\", "/").split("/")
+        return W * (0.5 if two else 0.18), H - 200 if animal else 190, 1.45
+    name = shot["chars"][0][0]
+    return W * (0.72 if two else 0.5), H - 80 - person_height(name, 500) * 0.72, 1.3
+
+
+def closer(frame: Image.Image, x: float, y: float, zoom: float) -> Image.Image:
+    cw, ch = W / zoom, H / zoom
+    left = min(max(0, x - cw / 2), W - cw)
+    top = min(max(0, y - ch / 2), H - ch)
+    return frame.resize((W, H), Image.Resampling.BICUBIC, box=(left, top, left + cw, top + ch))
+
+
 def draw_shot(shot, lib, levels, start, count, index, style="", label=None, before=(), after=()):
     """before/after: who is on screen in the neighbouring shots, so people only enter and leave once."""
     mood = look(style) if style else PLAIN
@@ -210,11 +227,14 @@ def draw_shot(shot, lib, levels, start, count, index, style="", label=None, befo
                 cx = W * (0.5 if len(shot["chars"]) == 2 else 0.18)
                 top = H - 80 - im.height if animal else 170 - im.height / 2
                 frame.paste(im, (round(cx - im.width / 2), round(top)), im)
+        # half way through, cut closer to what is being talked about (a cut, not a moving camera)
+        if count >= FPS * 4 and f >= count * 0.55 and (shot.get("prop") or (shot["chars"] and index % 2)):
+            frame = closer(frame, *focus_point(shot, lib))
         if tag:
             frame.paste(tag, (W - tag.width - 24, 24), tag)
         if text:
             frame.paste(text, (0, H - text.height), text)
-        if start + f < FPS // 2:  # each scene fades in
+        if index and start + f < FPS // 2:  # scenes fade in, but the video opens at once
             frame = ImageEnhance.Brightness(frame).enhance((start + f + 1) / (FPS // 2 + 1))
         yield frame.tobytes()
 
