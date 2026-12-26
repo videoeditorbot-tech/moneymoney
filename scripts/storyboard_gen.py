@@ -8,7 +8,7 @@ from gemini import ask_json
 from guard import good_image
 
 SCENES = 10
-RULES = 6  # raise this after changing the rules, so a saved old episode is dropped
+RULES = 7  # raise this after changing the rules, so a saved old episode is dropped
 
 FIRST_TOPIC = "ماذا لو اختفى المال وعدنا للمقايضة؟"
 # one style per episode, in order, so two episodes in a row never feel the same: (name, how to tell it)
@@ -73,6 +73,7 @@ def make_outline(history: list) -> dict:
 ممنوع تكرار المواضيع دي: {history[-30:]}
 {CONTENT_RULES}
 أسلوب الحلقة "{style}": {how}
+المشهد الأول هو الحدث نفسه من غير تمهيد، والمشهد التاني جوه المغامرة بالفعل. المشهد الأخير ختام قصير.
 كل مشهد لازم يبقى موقف مختلف تماماً والأحداث تتصاعد. ممنوع تكرار نفس الفكرة (زي مقايضة ورا مقايضة).
 ممنوع تذكر معلومة تاريخية أو أصل كلمة إلا لو مشهورة ومؤكدة.
 لو الأسلوب أغلاط أو تحدي أو خطوات: كل مشهد من التاني للتاسع يبقى غلطة أو يوم أو خطوة واحدة.
@@ -85,7 +86,9 @@ def drop_repeats(shots: list, earlier: list) -> list:
     """Remove sentences that are nearly the same as one already said."""
     seen, kept = list(earlier), []
     for shot in shots:
-        if any(difflib.SequenceMatcher(None, shot["text"], old).ratio() > 0.72 for old in seen):
+        words = set(shot["text"].split())
+        if any(difflib.SequenceMatcher(None, shot["text"], old).ratio() > 0.72
+               or len(words & set(old.split())) > 0.7 * len(words | set(old.split())) for old in seen):
             continue
         seen.append(shot["text"])
         kept.append(shot)
@@ -113,8 +116,15 @@ def proofread(shots: list) -> list:
     return [{**shot, "text": text} for shot, text in zip(shots, fixed)]
 
 
-def write_scene(outline: dict, summary: str, lib: dict, earlier: list | None = None) -> list:
+def write_scene(outline: dict, summary: str, lib: dict, earlier: list | None = None, place: str = "") -> list:
     earlier = earlier or []
+    size, enough, extra = "من 170 لـ 190", 150, ""
+    if place == "first":
+        extra = ("ده أول مشهد: ابدأ بالحدث نفسه من أول جملة (لقطة مشوقة من المغامرة)، من غير تحية ولا تعريف "
+                 "ولا تمهيد، ولازم المغامرة الأساسية تبدأ في أول 4 جمل.")
+    elif place == "last":
+        size, enough = "من 60 لـ 80", 50
+        extra = "ده الختام: الحل بسرعة، ودرس في جملة واحدة، ودعوة قصيرة للاشتراك. من غير إعادة أي أحداث."
     chars = {n: sorted(p) for n, p in lib["characters"].items()}
 
     def check(d):
@@ -137,7 +147,8 @@ def write_scene(outline: dict, summary: str, lib: dict, earlier: list | None = N
 اللي اتقال قبل كده في الحلقة (ممنوع تعيده أو تعيد نفس الموقف بصياغة تانية): {" ".join(earlier[-40:])}
 ابني على اللي فات بحدث جديد أكبر أو مفاجأة، ومن غير مواعظ. الأسلوب كوميدي خفيف يناسب العيلة والشباب.
 {CONTENT_RULES}
-المطلوب من 170 لـ 190 كلمة، مقسمة لقطات، كل لقطة جملة من 10 لـ 18 كلمة، من غير إيموجي أو إرشادات إخراج.
+{extra}
+المطلوب {size} كلمة، مقسمة لقطات، كل لقطة جملة من 10 لـ 18 كلمة، من غير إيموجي أو إرشادات إخراج.
 استخدم الأسماء دي بالظبط:
 backgrounds={list(lib['backgrounds'])}
 characters(name: poses)={chars}
@@ -153,12 +164,12 @@ props={list(lib['props'])}
     # a short answer is kept and extended, not thrown away
     shots = ask_json(prompt, check)["shots"]
     for _ in range(3):
-        if words(shots) >= 150:
+        if words(shots) >= enough:
             break
         written = " ".join(s["text"] for s in shots)
         shots = drop_repeats(shots, earlier)
         shots += ask_json(f"""{prompt}
 
 الجزء ده اتكتب خلاص: {written}
-اكتب تكملة المشهد بس (حوالي {max(60, 180 - words(shots))} كلمة) من غير تكرار.""", check)["shots"]
+اكتب تكملة المشهد بس (حوالي {max(20, enough + 20 - words(shots))} كلمة) من غير تكرار.""", check)["shots"]
     return shots
